@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cronrun</title>
+<style>
+  :root { color-scheme: dark;
+    --bg:#101418; --panel:#171d24; --line:#232c36; --fg:#d7dee6; --dim:#7d8b99;
+    --accent:#4da3ff; --hol:#ff6b6b; --skip:#f0a13c; --run:#3ecf8e; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--fg);
+    font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; padding:20px; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:baseline; margin-bottom:16px; }
+  h1 { font-size:20px; letter-spacing:.5px; }
+  header .meta { color:var(--dim); }
+  header .meta b { color:var(--fg); font-weight:600; }
+  main { display:grid; grid-template-columns:minmax(340px,1.2fr) minmax(340px,1fr); gap:16px; }
+  @media (max-width:900px){ main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin-bottom:10px; }
+  /* calendar */
+  .calhead { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+  .calhead b { font-size:16px; }
+  .calhead button { background:none; border:1px solid var(--line); color:var(--fg);
+    border-radius:6px; padding:4px 12px; cursor:pointer; }
+  .calhead button:hover { border-color:var(--accent); }
+  .grid { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; }
+  .grid .wd { text-align:center; color:var(--dim); font-size:11px; padding:2px 0; }
+  .day { min-height:64px; border:1px solid var(--line); border-radius:8px; padding:5px 6px;
+    cursor:pointer; position:relative; overflow:hidden; }
+  .day:hover { border-color:var(--accent); }
+  .day .n { font-size:13px; font-weight:600; }
+  .day.weekend { background:#131920; }
+  .day.holiday { border-color:var(--hol); }
+  .day.holiday .n { color:var(--hol); }
+  .day .hol { color:var(--hol); font-size:10px; line-height:1.2; }
+  .day .skip-tag { color:var(--skip); font-size:10px; font-weight:700; }
+  .day.skipped { border-color:var(--skip); background:rgba(240,161,60,.08); }
+  .day.today { outline:2px solid var(--accent); }
+  .day .dot { width:8px; height:8px; border-radius:50%; background:var(--run);
+    display:inline-block; margin-right:3px; }
+  .day .legend-runs { position:absolute; bottom:5px; left:6px; }
+  .legend { display:flex; gap:14px; margin-top:10px; color:var(--dim); font-size:11px; flex-wrap:wrap; }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
+  /* jobs */
+  .job { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:10px; }
+  .job .row1 { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .job .row1 b { font-size:15px; }
+  .job .row1 .next { margin-left:auto; color:var(--dim); font-size:11px; }
+  .job .fields { display:grid; grid-template-columns:70px 60px 1fr 90px; gap:6px; }
+  .job .fields label { font-size:10px; color:var(--dim); display:block; }
+  .job .cmdrow { display:flex; gap:6px; margin-top:6px; align-items:center; }
+  .job .cmdrow label { font-size:10px; color:var(--dim); }
+  input[type=text],input[type=time],input[type=number] { background:var(--bg); color:var(--fg);
+    border:1px solid var(--line); border-radius:5px; padding:4px 6px; width:100%; }
+  input:focus { outline:1px solid var(--accent); }
+  .job input[type=text].days { text-align:center; }
+  .job input[type=text].cmd { flex:1; }
+  .sw { position:relative; width:34px; height:18px; flex:none; }
+  .sw input { opacity:0; width:0; height:0; }
+  .sw span { position:absolute; inset:0; background:var(--line); border-radius:10px; transition:.15s; }
+  .sw span:before { content:""; position:absolute; width:14px; height:14px; border-radius:50%;
+    background:var(--dim); top:2px; left:2px; transition:.15s; }
+  .sw input:checked + span { background:var(--run); }
+  .sw input:checked + span:before { background:#fff; transform:translateX(16px); }
+  .holchk { display:flex; gap:5px; align-items:center; color:var(--dim); font-size:11px; }
+  .btn { background:var(--accent); color:#08131f; border:none; border-radius:6px;
+    padding:5px 12px; font-weight:600; cursor:pointer; }
+  .btn.ghost { background:none; border:1px solid var(--line); color:var(--fg); }
+  .btn.danger { background:none; border:1px solid var(--hol); color:var(--hol); }
+  .addbar { display:flex; gap:6px; margin-top:4px; }
+  .addbar input { flex:1; }
+  #runs li { list-style:none; padding:4px 0; border-bottom:1px solid var(--line);
+    color:var(--dim); font-size:12px; }
+  #runs li b { color:var(--fg); }
+  .err { color:var(--hol); font-size:12px; min-height:16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>cronrun</h1>
+  <span class="meta" id="meta">loading…</span>
+</header>
+<main>
+  <section>
+    <h2>Calendar — click a day to pause / resume all jobs that day</h2>
+    <div class="calhead">
+      <button onclick="shiftMonth(-1)">&lsaquo;</button>
+      <b id="monthlabel"></b>
+      <button onclick="shiftMonth(1)">&rsaquo;</button>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="legend">
+      <span><i style="background:var(--hol)"></i>public holiday</span>
+      <span><i style="background:var(--skip)"></i>manually paused</span>
+      <span><i style="background:var(--run);border-radius:50%"></i>jobs ran</span>
+      <span><i style="outline:2px solid var(--accent)"></i>today</span>
+    </div>
+    <div class="err" id="calerr"></div>
+  </section>
+  <section>
+    <h2>Jobs</h2>
+    <div id="jobs"></div>
+    <div class="addbar">
+      <input type="text" id="nj-name" placeholder="name">
+      <input type="text" id="nj-cmd" placeholder="command" style="flex:2">
+      <button class="btn" onclick="addJob()">add</button>
+    </div>
+    <div class="err" id="joberr"></div>
+    <h2 style="margin-top:16px">Recent runs</h2>
+    <ul id="runs"></ul>
+  </section>
+</main>
+<script>
+let view = new Date(); view.setDate(1);
+let today = "";
+
+async function api(method, path, body) {
+  const r = await fetch(path, {method,
+    headers: body ? {"Content-Type": "application/json"} : {},
+    body: body ? JSON.stringify(body) : undefined});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+async function refresh() {
+  try {
+    const o = await api("GET", "/api/overview");
+    today = o.now.slice(0, 10);
+    document.getElementById("meta").innerHTML =
+      `country <b>${o.country ?? "?"}</b> · tz <b>${o.tz}</b> · now <b>${o.now.slice(11, 19)}</b>`;
+    renderJobs(o.jobs);
+    document.getElementById("runs").innerHTML = o.runs.map(r =>
+      `<li><b>${r.job}</b> ${r.ts.replace("T", " ").slice(0, 19)}</li>`).join("") || "<li>none yet</li>";
+    document.getElementById("joberr").textContent = "";
+  } catch (e) { document.getElementById("joberr").textContent = e.message; }
+}
+
+function renderJobs(jobs) {
+  document.getElementById("jobs").innerHTML = jobs.map(j => `
+    <div class="job" data-name="${esc(j.name)}">
+      <div class="row1">
+        <label class="sw"><input type="checkbox" ${j.enabled ? "checked" : ""}
+          onchange="patch('${esc(j.name)}',{enabled:this.checked})"><span></span></label>
+        <b>${esc(j.name)}</b>
+        <span class="next">next: ${j.next ? j.next.replace("T", " ").slice(0, 16) : "-"}</span>
+      </div>
+      <div class="fields">
+        <div><label>at</label><input type="time" value="${j.at}" data-f="at"></div>
+        <div><label>±sec</label><input type="number" value="${j.jitter}" data-f="jitter"></div>
+        <div><label>days</label><input type="text" class="days" value="${esc(j.days)}" data-f="days"></div>
+        <div class="holchk"><input type="checkbox" ${j.skip_holidays ? "checked" : ""}
+          data-f="skip_holidays"><label>skip holidays</label></div>
+      </div>
+      <div class="cmdrow">
+        <label>cmd</label>
+        <input type="text" class="cmd" value="${esc(j.command)}" data-f="command">
+        <button class="btn" onclick="saveJob(this)">save</button>
+        <button class="btn danger" onclick="rmJob('${esc(j.name)}')">rm</button>
+      </div>
+    </div>`).join("") || "<p style='color:var(--dim)'>no jobs</p>";
+}
+
+async function saveJob(btn) {
+  const box = btn.closest(".job"), name = box.dataset.name, body = {};
+  box.querySelectorAll("[data-f]").forEach(el => {
+    body[el.dataset.f] = el.type === "checkbox" ? el.checked :
+      (el.dataset.f === "jitter" ? +el.value : el.value);
+  });
+  try { await api("PATCH", "/api/jobs/" + name, body); refresh(); }
+  catch (e) { document.getElementById("joberr").textContent = e.message; }
+}
+
+async function patch(name, body) {
+  try { await api("PATCH", "/api/jobs/" + name, body); refresh(); }
+  catch (e) { document.getElementById("joberr").textContent = e.message; }
+}
+
+async function rmJob(name) {
+  try { await api("DELETE", "/api/jobs/" + name); refresh(); }
+  catch (e) { document.getElementById("joberr").textContent = e.message; }
+}
+
+async function addJob() {
+  try {
+    await api("POST", "/api/jobs", {
+      name: document.getElementById("nj-name").value,
+      at: "09:00", command: document.getElementById("nj-cmd").value,
+    });
+    document.getElementById("nj-name").value = "";
+    document.getElementById("nj-cmd").value = "";
+    refresh();
+  } catch (e) { document.getElementById("joberr").textContent = e.message; }
+}
+
+async function drawCal() {
+  const y = view.getFullYear(), m = view.getMonth() + 1;
+  document.getElementById("monthlabel").textContent =
+    view.toLocaleDateString("en", {month: "long", year: "numeric"});
+  let data;
+  try { data = await api("GET", `/api/calendar?year=${y}&month=${m}`); }
+  catch (e) { document.getElementById("calerr").textContent = e.message; return; }
+  document.getElementById("calerr").textContent = "";
+  const wds = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  let html = wds.map(w => `<div class="wd">${w}</div>`).join("");
+  for (let i = 0; i < data.first_weekday; i++) html += "<div></div>";
+  html += data.days.map(d => {
+    const cls = ["day"];
+    if (d.weekday >= 5) cls.push("weekend");
+    if (d.holiday) cls.push("holiday");
+    if (d.skip) cls.push("skipped");
+    if (d.date === today) cls.push("today");
+    const dots = d.runs.map(() => '<span class="dot"></span>').join("");
+    return `<div class="${cls.join(" ")}" onclick="toggleSkip('${d.date}')" title="${esc(d.holiday || "")}">
+      <div class="n">${+d.date.slice(8)}</div>
+      ${d.holiday ? `<div class="hol">${esc(d.holiday)}</div>` : ""}
+      ${d.skip ? '<div class="skip-tag">paused</div>' : ""}
+      <div class="legend-runs">${dots}</div>
+    </div>`;
+  }).join("");
+  document.getElementById("grid").innerHTML = html;
+}
+
+async function toggleSkip(dstr) {
+  const o = await api("GET", "/api/overview");
+  const skipping = o.skips.includes(dstr);
+  try {
+    if (skipping) await api("DELETE", "/api/skip/" + dstr);
+    else await api("POST", "/api/skip", {date: dstr});
+    drawCal(); refresh();
+  } catch (e) { document.getElementById("calerr").textContent = e.message; }
+}
+
+function shiftMonth(d) {
+  view = new Date(view.getFullYear(), view.getMonth() + d, 1);
+  drawCal();
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g,
+    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+refresh(); drawCal(); setInterval(refresh, 30000); setInterval(drawCal, 30000);
+</script>
+</body>
+</html>

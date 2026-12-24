@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -11,6 +12,11 @@ _path = str(Path(__file__).parent.parent / "cronrun")
 spec = importlib.util.spec_from_loader("cronrun", importlib.machinery.SourceFileLoader("cronrun", _path))
 cr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cr)
+
+# tick() records runs: keep every file it touches away from the real home
+_HOME = Path(tempfile.mkdtemp(prefix="cronrun-test-"))
+cr.RUNS_FILE = _HOME / "runs.json"
+cr.SKIP_FILE = _HOME / "skip.json"
 
 THU = date(2026, 12, 24)  # a Thursday
 FRI = date(2026, 12, 25)  # Friday (holiday in CL)
@@ -24,6 +30,8 @@ def fresh(tmp):
     cr.JOBS_FILE = Path(tmp) / "jobs.json"
     cr.STATE_FILE = Path(tmp) / "state.json"
     cr.HOLIDAYS_FILE = Path(tmp) / "holidays.json"
+    cr.SKIP_FILE = Path(tmp) / "skip.json"
+    cr.RUNS_FILE = Path(tmp) / "runs.json"
     cr.LOG_DIR = Path(tmp) / "logs"
     cr.load_config()
     assert cr.COUNTRY == "CL" and cr.TZ.key == "America/Santiago"
@@ -105,14 +113,23 @@ assert cr.tick([mkjob(days="all")], fresh_state(), at(SUN, 9, 5), fer, spawn) ==
 jneg = mkjob(jitter=0)
 t = cr.run_at(jneg, THU)
 assert cr.tick([jneg], fresh_state(), t + timedelta(seconds=1), fer, spawn) == ["j"]
+# runs are recorded
+assert cr.load(cr.RUNS_FILE, [])[-1]["job"] == "j"
+# manual skip days (explicit set, or from the skip file) block runs
+assert cr.tick([mkjob()], fresh_state(), at(THU, 9, 5), fer, spawn, skip_dates={THU.isoformat()}) == []
+cr.SKIP_FILE.write_text(json.dumps([THU.isoformat()]))
+assert cr.tick([mkjob()], fresh_state(), at(THU, 9, 5), fer, spawn) == []  # from file
+cr.SKIP_FILE.write_text("[]")
 
-# next_run skips holidays and weekends (CL cache, no network)
+# next_run skips holidays, weekends and manual skip days (CL cache, no network)
 with tempfile.TemporaryDirectory() as tmp:
     fresh(tmp)
     cr.HOLIDAYS_FILE.write_text(json.dumps(cache({FRI.isoformat()})))
     n = cr.next_run(mkjob(), at(THU, 12, 0))  # Thu noon -> Fri holiday, Sat/Sun off
     assert n.date() == date(2026, 12, 28) and n.weekday() == 0, n
     assert cr.next_run(mkjob(), at(THU, 8, 0)).date() == THU  # before today's time
+    cr.SKIP_FILE.write_text(json.dumps([THU.isoformat()]))
+    assert cr.next_run(mkjob(), at(THU, 8, 0)).date() == date(2026, 12, 28)  # THU skipped
 
 # holiday cache: fetch once per country, survives offline, other countries don't leak
 class FakeResp:
@@ -183,6 +200,21 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError(f"{bad} should fail")
         except SystemExit:
             pass
+    # skip / unskip days from the CLI
+    cr.main(["skip", "2026-12-31"])
+    assert json.loads(cr.SKIP_FILE.read_text()) == ["2026-12-31"]
+    cr.main(["unskip", "2026-12-31"])
+    assert json.loads(cr.SKIP_FILE.read_text()) == []
+    try:
+        cr.main(["skip", "31-12-2026"])
+        raise AssertionError("bad skip date should fail")
+    except SystemExit:
+        pass
+    # env overrides beat the config file
+    os.environ["CRONRUN_COUNTRY"] = "AR"
+    cr.load_config()
+    assert cr.COUNTRY == "AR"
+    del os.environ["CRONRUN_COUNTRY"]
     # daemon single pass with nothing due: writes nothing, exits clean
     cr.main(["run", "--once"])
     # restore CL for cleanliness

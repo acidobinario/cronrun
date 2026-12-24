@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """cronrun — run commands on a schedule in your local time, skipping public
-holidays for your country. Born in Chile (feriados, America/Santiago), works
-anywhere [nager.date](https://date.nager.at) covers.
+holidays for your country (born in Chile, works anywhere nager.date covers).
 
 Examples:
   cronrun add morning --at 09:00 -- /path/to/job.sh arg
@@ -34,14 +33,17 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Santiago")  # replaced by load_config() at startup
 COUNTRY = None
-DIR = Path.home() / ".cronrun"
+DIR = Path(os.environ.get("CRONRUN_DIR") or Path.home() / ".cronrun")
 CONFIG_FILE = DIR / "config.json"
 JOBS_FILE = DIR / "jobs.json"
 STATE_FILE = DIR / "state.json"
 HOLIDAYS_FILE = DIR / "holidays.json"
+SKIP_FILE = DIR / "skip.json"  # manual do-not-run dates, global for all jobs
+RUNS_FILE = DIR / "runs.json"  # recent run history (job, ts)
 LOG_DIR = DIR / "logs"
 GRACE = 15 * 60  # run a missed job up to this many seconds late, then skip
 HOLIDAY_TTL_DAYS = 30  # re-fetch a year's holidays if cached older than this
+RUNS_MAX = 1000
 NAGER = "https://date.nager.at/api/v3/PublicHolidays/{year}/{country}"
 IPAPI = "http://ip-api.com/json/?fields=countryCode"
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -120,8 +122,24 @@ def load_config():
         print(f"cronrun: detected timezone {cfg['tz']}")
     if new:
         save(CONFIG_FILE, cfg)
-    COUNTRY = cfg.get("country")
-    TZ = ZoneInfo(cfg["tz"])
+    country = os.environ.get("CRONRUN_COUNTRY") or cfg.get("country")
+    COUNTRY = country.upper() if isinstance(country, str) else country
+    tzname = os.environ.get("CRONRUN_TZ") or cfg.get("tz")
+    try:
+        TZ = ZoneInfo(tzname)
+    except (KeyError, ValueError, TypeError):
+        print(f"cronrun: warning: bad tz {tzname!r}, using UTC", file=sys.stderr)
+        TZ = ZoneInfo("UTC")
+
+
+def load_skips():
+    return set(load(SKIP_FILE, []))
+
+
+def record_run(name, t):
+    runs = load(RUNS_FILE, [])
+    runs.append({"job": name, "ts": t.isoformat()})
+    save(RUNS_FILE, runs[-RUNS_MAX:])
 
 
 def parse_days(spec):
@@ -188,27 +206,34 @@ def holiday_dates(year):
             return set(entry["dates"])
         print(f"cronrun: warning: no holidays known for {COUNTRY} {year}: {e}", file=sys.stderr)
         return set()
-    cache[key] = {"dates": dates, "fetched": date.today().isoformat()}
+    cache[key] = {
+        "dates": dates,
+        "names": {i["date"]: i.get("localName", "") for i in items},
+        "fetched": date.today().isoformat(),
+    }
     save(HOLIDAYS_FILE, cache)
     return set(dates)
 
 
-def job_matches_day(job, day, feriados):
+def day_ok(job, day, feriados, skips):
     return (
         (day.isoweekday() - 1) in parse_days(job.get("days", "mon-fri"))
+        and day.isoformat() not in skips
         and not (job.get("skip_holidays", True) and day.isoformat() in feriados)
     )
 
 
-def tick(jobs, state, now, feriados, spawn):
+def tick(jobs, state, now, feriados, spawn, skip_dates=None):
     """Run every job whose moment has arrived. Returns names that ran."""
+    if skip_dates is None:
+        skip_dates = load_skips()
     ran = []
     for job in jobs:
         name = job["name"]
         if not job.get("enabled", True):
             continue
         day = now.date()
-        if not job_matches_day(job, day, feriados):
+        if not day_ok(job, day, feriados, skip_dates):
             continue
         t = run_at(job, day)
         if not (t <= now <= t + timedelta(seconds=GRACE)):
@@ -221,7 +246,25 @@ def tick(jobs, state, now, feriados, spawn):
             print(f"cronrun: error: cannot start {name}: {e}", file=sys.stderr)
             continue
         state[name] = day.isoformat()
+        record_run(name, t)
         ran.append(name)
+    return ran
+
+
+def scheduler_tick():
+    """One full daemon pass: reload config/jobs, run whatever is due."""
+    load_config()
+    now = datetime.now(TZ)
+    try:
+        jobs = jobs_all()
+        state = load(STATE_FILE, {})
+    except json.JSONDecodeError as e:
+        print(f"cronrun: bad jobs/state json: {e}", file=sys.stderr)
+        return []
+    ran = tick(jobs, state, now, holiday_dates(now.year), spawn)
+    if ran:
+        save(STATE_FILE, state)
+        print(f"{now.isoformat()} ran: {', '.join(ran)}")
     return ran
 
 
@@ -236,14 +279,21 @@ def spawn(job, t):
 
 
 def next_run(job, now):
+    skips = load_skips()
     day = now.date()
     for _ in range(400):
-        if job_matches_day(job, day, holiday_dates(day.year)):
+        if day_ok(job, day, holiday_dates(day.year), skips):
             t = run_at(job, day)
             if t > now:
                 return t
         day += timedelta(days=1)
     return None
+
+
+def holiday_names(year):
+    """{date: localName} from the cache, no fetching."""
+    entry = load(HOLIDAYS_FILE, {}).get(f"{COUNTRY}:{year}")
+    return entry.get("names", {}) if entry else {}
 
 
 def jobs_all():
@@ -310,6 +360,9 @@ def cmd_list(_args):
             sched += " nohol"
         flag = "on " if j.get("enabled", True) else "off"
         print(f"{j['name'].ljust(16)}{flag}  {sched.ljust(34)}{' '.join(j['command']).ljust(28)}last: {state.get(j['name'], '-')}")
+    skips = sorted(load(SKIP_FILE, []))
+    if skips:
+        print(f"skip days:      {', '.join(skips)}")
 
 
 def cmd_next(_args):
@@ -365,23 +418,23 @@ def cmd_config(args):
     print(f"cronrun: country={cfg['country']} tz={cfg['tz']} (applies within ~30s)")
 
 
+def cmd_skip(args, add):
+    try:
+        d = date.fromisoformat(args.date)
+    except ValueError:
+        sys.exit(f"cronrun: bad date {args.date!r} (YYYY-MM-DD)")
+    skips = sorted(set(load(SKIP_FILE, [])) | ({d.isoformat()} if add else set()))
+    if not add:
+        skips = [s for s in skips if s != d.isoformat()]
+    save(SKIP_FILE, skips)
+    print(f"cronrun: {'skip' if add else 'unskip'} {d.isoformat()} (jobs won't run that day)")
+
+
 def cmd_run(args):
     print(f"cronrun: daemon on {TZ.key}, country {COUNTRY}; jobs: {JOBS_FILE}")
     cmd_next(None)
     while True:
-        load_config()  # config.json is re-read: country/tz changes apply live
-        now = datetime.now(TZ)
-        try:
-            jobs = jobs_all()
-            state = load(STATE_FILE, {})
-        except json.JSONDecodeError as e:
-            print(f"cronrun: bad jobs/state json: {e}", file=sys.stderr)
-            jobs = []
-        if jobs:
-            ran = tick(jobs, state, now, holiday_dates(now.year), spawn)
-            if ran:
-                save(STATE_FILE, state)
-                print(f"{now.isoformat()} ran: {', '.join(ran)}")
+        scheduler_tick()
         if args.once:
             return
         time.sleep(30)
@@ -411,6 +464,10 @@ def main(argv=None):
         a = sub.add_parser(name, help=f"turn a job {name}")
         a.add_argument("name")
         a.set_defaults(func=lambda args, flag=flag: cmd_toggle(args, flag))
+    for name, add in (("skip", True), ("unskip", False)):
+        a = sub.add_parser(name, help=f"{'mark' if add else 'unmark'} a day jobs must not run")
+        a.add_argument("date", help="YYYY-MM-DD")
+        a.set_defaults(func=lambda args, add=add: cmd_skip(args, add))
 
     a = sub.add_parser("rm", help="remove a job")
     a.add_argument("name")

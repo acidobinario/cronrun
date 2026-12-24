@@ -105,6 +105,7 @@ loginctl enable-linger "$USER"   # keep it running when you log out
 | `cronrun list` | list jobs, schedules and last run |
 | `cronrun next` | exact next run time of each job (jitter included) |
 | `cronrun on NAME` / `cronrun off NAME` | enable / suspend a job |
+| `cronrun skip DATE` / `cronrun unskip DATE` | mark / unmark a day no job runs (all jobs) |
 | `cronrun rm NAME` | remove a job |
 | `cronrun holidays [YEAR]` | show known public holidays for your country |
 | `cronrun config [--country CC] [--tz ZONE]` | show or override country and timezone |
@@ -159,7 +160,10 @@ Two ways:
 - A job runs when the daemon's clock (checked every ~30s) passes that exact
   moment. If the daemon was down, a missed job still fires if it is less than
   **15 minutes** late; later than that it is skipped until the next day.
-- Each job runs at most once per day (recorded in `~/.cronrun/state.json`).
+- Each job runs at most once per day (recorded in `~/.cronrun/state.json`,
+  history in `runs.json`).
+- `cronrun skip YYYY-MM-DD` (or a calendar click in the web UI) blocks every
+  job for that day — vacation, sick day, whatever.
 - Public holidays come from the free [nager.date](https://date.nager.at) API
   (`/PublicHolidays/{year}/{country}`), cached per country+year and refreshed
   every 30 days — holiday lists do change during the year.
@@ -172,10 +176,37 @@ Two ways:
 ~/.cronrun/
   config.json     country + timezone (yours to edit)
   jobs.json       job definitions (yours to edit)
+  skip.json       manual no-run dates (yours to edit)
   state.json      last-run day per job (managed by the daemon)
+  runs.json       recent run history (managed by the daemon)
   holidays.json   holiday cache per country+year
   logs/<name>.log per-job output
 ```
+
+## Web UI (optional)
+
+`webui.py` serves a small calendar + job editor over the same JSON state:
+
+```bash
+python3 webui.py                 # http://127.0.0.1:8080, schedules jobs itself
+python3 webui.py --no-schedule   # UI only: cronrun run / systemd keeps firing the jobs
+```
+
+The calendar shows public holidays, manually paused days and the days jobs
+ran; **click a day to pause/resume all jobs that day** (same as `cronrun skip
+YYYY-MM-DD`). Jobs can be added, edited, toggled and deleted from the table,
+with next-run shown live.
+
+Or as a Docker service (own job store in a volume, schedules inside the
+container — job commands must exist in the container):
+
+```bash
+printf 'CRONRUN_COUNTRY=CL\nCRONRUN_TZ=America/Santiago\nCRONRUN_PORT=8080\n' > .env
+docker compose up -d --build    # UI on http://127.0.0.1:$CRONRUN_PORT
+```
+
+Warning: the UI has no authentication and can create jobs that run arbitrary
+commands — keep it on localhost (compose binds `127.0.0.1` by default).
 
 ## Tests
 

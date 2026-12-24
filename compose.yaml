@@ -1,0 +1,15 @@
+services:
+  cronrun:
+    build: .
+    container_name: cronrun
+    ports:
+      - "127.0.0.1:${CRONRUN_PORT:-8080}:8080"   # web UI reachable from this host only
+    environment:
+      CRONRUN_COUNTRY: ${CRONRUN_COUNTRY:-}
+      CRONRUN_TZ: ${CRONRUN_TZ:-}
+    volumes:
+      - cronrun-data:/data
+    restart: unless-stopped
+
+volumes:
+  cronrun-data:
