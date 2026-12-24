@@ -1,18 +1,20 @@
 <h1 align="center">cronrun</h1>
 
-<p align="center"><strong>cron for Chile — Santiago time, skips feriados, ±jitter, on/off without restarts.</strong></p>
+<p align="center"><strong>cron that knows your country — local timezone, skips public holidays, ±jitter, on/off without restarts.</strong></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-red.svg"></a>
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-blue.svg">
   <img alt="Dependencies: none" src="https://img.shields.io/badge/dependencies-none-success.svg">
   <img alt="Platform: linux" src="https://img.shields.io/badge/platform-linux-lightgrey.svg">
-  <img alt="Timezone: America/Santiago" src="https://img.shields.io/badge/tz-America%2FSantiago-informational.svg">
+  <a href="https://date.nager.at"><img alt="Holiday data: nager.date" src="https://img.shields.io/badge/holidays-%7E110%20countries-blueviolet.svg"></a>
 </p>
 
-A tiny cron-like job runner: times in **America/Santiago** (DST handled),
-**skips feriados**, adds **random jitter** per run, and lets you turn
-individual jobs **on/off** without restarting anything.
+A tiny cron-like job runner: times in **your local timezone** (DST handled),
+**skips public holidays for your country**, adds **random jitter** per run, and
+lets you turn individual jobs **on/off** without restarting anything. Born in
+Chile (feriados, `America/Santiago`); works in any of the ~110 countries
+[nager.date](https://date.nager.at) covers.
 
 ```bash
 cronrun add morning --at 09:00 -- /path/to/job.sh arg
@@ -26,8 +28,8 @@ What that looks like:
 
 ```
 $ cronrun list
-morning         on   09:00 ±120s mon-fri nofer   report.sh --daily   last: 2026-12-28
-evening         on   18:00 ±120s mon-fri nofer   closeout.sh         last: 2026-12-28
+morning         on   09:00 ±120s mon-fri nohol   report.sh --daily   last: 2026-12-28
+evening         on   18:00 ±120s mon-fri nohol   closeout.sh         last: 2026-12-28
 
 $ cronrun next
 morning         2026-12-29T09:01:37-03:00
@@ -39,9 +41,27 @@ No dependencies. One Python file. State in `~/.cronrun/`.
 ## Requirements
 
 - Python **3.9+** (stdlib only, incl. `zoneinfo`)
-- Internet once every ~30 days to refresh the feriado list (cached in
-  `~/.cronrun/holidays.json`; with no cache and no network, feriados are
+- Internet once every ~30 days to refresh your country's holiday list (cached
+  in `~/.cronrun/holidays.json`; with no cache and no network, holidays are
   unknown and jobs may run on them — you'll see a warning)
+
+## Configuration
+
+On first use, cronrun detects your **timezone** from the system and your
+**country** from your locale (or one geolocation call to ip-api.com when the
+locale doesn't say), then saves both to `~/.cronrun/config.json`. Detection is
+best effort — e.g. an `en_US` locale on a machine in Chile — so check it once
+and override if needed:
+
+```bash
+cronrun config                                        # show country and tz
+cronrun config --country CL --tz America/Santiago     # override
+```
+
+The daemon re-reads `config.json` every ~30 seconds, so changes apply without
+a restart. Holiday data covers ~110 countries via
+[nager.date](https://date.nager.at); if yours isn't covered, holidays are
+unknown (warning shown) and jobs run every scheduled day.
 
 ## Install
 
@@ -61,7 +81,7 @@ or a systemd **user** service at `~/.config/systemd/user/cronrun.service`:
 
 ```ini
 [Unit]
-Description=cronrun scheduler (Chile time, feriados aware)
+Description=cronrun scheduler (local timezone, holiday-aware)
 
 [Service]
 ExecStart=%h/.local/bin/cronrun run
@@ -86,7 +106,8 @@ loginctl enable-linger "$USER"   # keep it running when you log out
 | `cronrun next` | exact next run time of each job (jitter included) |
 | `cronrun on NAME` / `cronrun off NAME` | enable / suspend a job |
 | `cronrun rm NAME` | remove a job |
-| `cronrun holidays [YEAR]` | show known Chilean feriados |
+| `cronrun holidays [YEAR]` | show known public holidays for your country |
+| `cronrun config [--country CC] [--tz ZONE]` | show or override country and timezone |
 | `cronrun run [--once]` | daemon loop (`--once`: single check, for testing) |
 
 ### `add` options
@@ -130,8 +151,8 @@ Two ways:
 
 ## How scheduling works
 
-- Everything is computed in `America/Santiago`; DST transitions are handled by
-  `zoneinfo`, no config needed.
+- Everything is computed in the timezone from `config.json`; DST transitions
+  are handled by `zoneinfo`, no config needed.
 - Each day, every job gets a **fixed random offset** of ±`--jitter` seconds
   (seeded by job name + date, so it never changes for that day and survives
   restarts — no double-draw, no drift).
@@ -139,9 +160,9 @@ Two ways:
   moment. If the daemon was down, a missed job still fires if it is less than
   **15 minutes** late; later than that it is skipped until the next day.
 - Each job runs at most once per day (recorded in `~/.cronrun/state.json`).
-- Feriados come from the free [nager.date](https://date.nager.at) API
-  (`/PublicHolidays/{year}/CL`), cached per year and refreshed every 30 days —
-  Chile does move/add feriados during the year.
+- Public holidays come from the free [nager.date](https://date.nager.at) API
+  (`/PublicHolidays/{year}/{country}`), cached per country+year and refreshed
+  every 30 days — holiday lists do change during the year.
 - Jobs run detached: output goes to `~/.cronrun/logs/<name>.log`; the daemon
   never waits for them.
 
@@ -149,9 +170,10 @@ Two ways:
 
 ```
 ~/.cronrun/
+  config.json     country + timezone (yours to edit)
   jobs.json       job definitions (yours to edit)
   state.json      last-run day per job (managed by the daemon)
-  holidays.json   feriado cache per year
+  holidays.json   holiday cache per country+year
   logs/<name>.log per-job output
 ```
 
@@ -169,6 +191,8 @@ and offline fallback, and the add/on/off/rm CLI flow.
 
 - Run **one** daemon only: there is no lock file, two instances could
   double-fire a job.
+- Holiday coverage depends on nager.date (~110 countries); elsewhere holidays
+  are unknown and jobs run every scheduled day.
 - No catch-up beyond the 15-minute grace window (by design: a 9am report
   shouldn't go out at 11pm after a reboot).
 - Commands are not run in a shell: no pipes, `&&` or env expansion. Wrap those

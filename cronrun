@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""cronrun — run commands on a schedule in Chile time, skipping feriados.
+"""cronrun — run commands on a schedule in your local time, skipping public
+holidays for your country. Born in Chile (feriados, America/Santiago), works
+anywhere [nager.date](https://date.nager.at) covers.
 
 Examples:
   cronrun add morning --at 09:00 -- /path/to/job.sh arg
@@ -8,16 +10,18 @@ Examples:
   cronrun on morning
   cronrun list
   cronrun next                     # when each job will next run
-  cronrun holidays                 # show cached/known feriados
+  cronrun holidays                 # show known public holidays
+  cronrun config                   # show/override country and timezone
   cronrun run                      # daemon loop (keep running: nohup, tmux, systemd)
 
-Defaults: mon-fri, feriados skipped, times in America/Santiago (DST handled),
-random jitter of ±--jitter seconds (default 120) re-rolled per day, missed runs
-fire up to 15 min late. State lives in ~/.cronrun/ (jobs.json, state.json,
-holidays.json, logs/).
+Defaults: mon-fri, public holidays skipped, times in your local timezone (DST
+handled), random jitter of ±--jitter seconds (default 120) re-rolled per day,
+missed runs fire up to 15 min late. State lives in ~/.cronrun/ (config.json,
+jobs.json, state.json, holidays.json, logs/).
 """
 import argparse
 import json
+import os
 import random
 import re
 import subprocess
@@ -28,16 +32,20 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo("America/Santiago")
+TZ = ZoneInfo("America/Santiago")  # replaced by load_config() at startup
+COUNTRY = None
 DIR = Path.home() / ".cronrun"
+CONFIG_FILE = DIR / "config.json"
 JOBS_FILE = DIR / "jobs.json"
 STATE_FILE = DIR / "state.json"
 HOLIDAYS_FILE = DIR / "holidays.json"
 LOG_DIR = DIR / "logs"
 GRACE = 15 * 60  # run a missed job up to this many seconds late, then skip
-HOLIDAY_TTL_DAYS = 30  # re-fetch a year's feriados if cached older than this
-NAGER = "https://date.nager.at/api/v3/PublicHolidays/{year}/CL"
+HOLIDAY_TTL_DAYS = 30  # re-fetch a year's holidays if cached older than this
+NAGER = "https://date.nager.at/api/v3/PublicHolidays/{year}/{country}"
+IPAPI = "http://ip-api.com/json/?fields=countryCode"
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+_warned = set()
 
 
 def load(path, default):
@@ -53,6 +61,67 @@ def save(path, obj):
     tmp = Path(str(path) + ".tmp")
     tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
+
+
+def detect_tz():
+    try:
+        tz = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        ZoneInfo(tz)
+        return tz
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        link = os.path.realpath("/etc/localtime")
+        for zdir in ("/usr/share/zoneinfo/", "/usr/lib/zoneinfo/"):
+            if link.startswith(zdir):
+                return link[len(zdir):]
+    except OSError:
+        pass
+    return "UTC"
+
+
+def country_from_env(env):
+    for var in ("LC_ALL", "LC_TIME", "LANG"):
+        m = re.match(r"^[a-z]{2}_([A-Za-z]{2})(?:\.|$)", env.get(var, ""))
+        if m:
+            return m.group(1).upper()
+    return None
+
+
+def detect_country():
+    cc = country_from_env(os.environ)
+    if cc:
+        return cc, "locale"
+    try:
+        with urllib.request.urlopen(IPAPI, timeout=5) as r:
+            cc = json.load(r).get("countryCode", "")
+        if re.fullmatch(r"[A-Za-z]{2}", cc):
+            return cc.upper(), "ip-api.com"
+    except (OSError, ValueError):
+        pass
+    return None, None
+
+
+def load_config():
+    global COUNTRY, TZ
+    cfg = load(CONFIG_FILE, {})
+    new = False
+    if "country" not in cfg:
+        cfg["country"], src = detect_country()
+        new = True
+        if cfg["country"] is None:
+            print("cronrun: warning: country not detected; holidays won't be skipped "
+                  "(cronrun config --country XX)", file=sys.stderr)
+        else:
+            print(f"cronrun: detected country {cfg['country']} ({src})")
+    if "tz" not in cfg:
+        cfg["tz"] = detect_tz()
+        new = True
+        print(f"cronrun: detected timezone {cfg['tz']}")
+    if new:
+        save(CONFIG_FILE, cfg)
+    COUNTRY = cfg.get("country")
+    TZ = ZoneInfo(cfg["tz"])
 
 
 def parse_days(spec):
@@ -97,23 +166,29 @@ def run_at(job, day):
 
 
 def holiday_dates(year):
-    """Set of 'YYYY-MM-DD' feriados in Chile for a year, cached in a file."""
+    """Set of 'YYYY-MM-DD' public holidays for COUNTRY, cached per country+year."""
+    if not COUNTRY:
+        if "no-country" not in _warned:
+            _warned.add("no-country")
+            print("cronrun: warning: no country set, holidays not skipped", file=sys.stderr)
+        return set()
     cache = load(HOLIDAYS_FILE, {})
-    entry = cache.get(str(year))
+    key = f"{COUNTRY}:{year}"
+    entry = cache.get(key)
     stale_before = (date.today() - timedelta(days=HOLIDAY_TTL_DAYS)).isoformat()
     if entry and entry.get("fetched", "") > stale_before:
         return set(entry["dates"])
     try:
-        with urllib.request.urlopen(NAGER.format(year=year), timeout=15) as r:
+        with urllib.request.urlopen(NAGER.format(year=year, country=COUNTRY), timeout=15) as r:
             items = json.load(r)
         dates = sorted({i["date"] for i in items})
     except (OSError, ValueError) as e:
         if entry:
-            print(f"cronrun: warning: feriados {year} fetch failed, using stale cache: {e}", file=sys.stderr)
+            print(f"cronrun: warning: holidays {COUNTRY} {year} fetch failed, using stale cache: {e}", file=sys.stderr)
             return set(entry["dates"])
-        print(f"cronrun: warning: no feriados known for {year}: {e}", file=sys.stderr)
+        print(f"cronrun: warning: no holidays known for {COUNTRY} {year}: {e}", file=sys.stderr)
         return set()
-    cache[str(year)] = {"dates": dates, "fetched": date.today().isoformat()}
+    cache[key] = {"dates": dates, "fetched": date.today().isoformat()}
     save(HOLIDAYS_FILE, cache)
     return set(dates)
 
@@ -232,7 +307,7 @@ def cmd_list(_args):
     for j in jobs:
         sched = f"{j['at']} ±{j.get('jitter', 0)}s {j.get('days', 'mon-fri')}"
         if j.get("skip_holidays", True):
-            sched += " nofer"
+            sched += " nohol"
         flag = "on " if j.get("enabled", True) else "off"
         print(f"{j['name'].ljust(16)}{flag}  {sched.ljust(34)}{' '.join(j['command']).ljust(28)}last: {state.get(j['name'], '-')}")
 
@@ -251,26 +326,50 @@ def cmd_next(_args):
 
 def cmd_holidays(args):
     year = args.year or datetime.now(TZ).year
+    if not COUNTRY:
+        sys.exit("cronrun: no country set (cronrun config --country XX)")
     dates = holiday_dates(year)
     if not dates:
-        sys.exit(f"cronrun: no feriados known for {year} (fetch failed?)")
+        sys.exit(f"cronrun: no holidays known for {COUNTRY} {year} (fetch failed?)")
     names = {i["date"]: i["localName"] for i in _holiday_items(year)}
     for d in sorted(dates):
         print(f"{d}  {names.get(d, '')}")
 
 
 def _holiday_items(year):
+    if not COUNTRY:
+        return []
     try:
-        with urllib.request.urlopen(NAGER.format(year=year), timeout=15) as r:
+        with urllib.request.urlopen(NAGER.format(year=year, country=COUNTRY), timeout=15) as r:
             return json.load(r)
     except (OSError, ValueError):
         return []
 
 
+def cmd_config(args):
+    cfg = load(CONFIG_FILE, {})
+    if args.country is None and args.tz is None:
+        print(f"country: {cfg.get('country')}\ntz:      {cfg.get('tz')}")
+        return
+    if args.country is not None:
+        if not re.fullmatch(r"[A-Za-z]{2}", args.country):
+            sys.exit("cronrun: country must be a 2-letter ISO code, e.g. CL")
+        cfg["country"] = args.country.upper()
+    if args.tz is not None:
+        try:
+            ZoneInfo(args.tz)
+        except (KeyError, ValueError):
+            sys.exit(f"cronrun: unknown timezone {args.tz!r} (e.g. America/Santiago)")
+        cfg["tz"] = args.tz
+    save(CONFIG_FILE, cfg)
+    print(f"cronrun: country={cfg['country']} tz={cfg['tz']} (applies within ~30s)")
+
+
 def cmd_run(args):
-    print(f"cronrun: daemon on {TZ.key}; jobs: {JOBS_FILE}")
+    print(f"cronrun: daemon on {TZ.key}, country {COUNTRY}; jobs: {JOBS_FILE}")
     cmd_next(None)
     while True:
+        load_config()  # config.json is re-read: country/tz changes apply live
         now = datetime.now(TZ)
         try:
             jobs = jobs_all()
@@ -320,14 +419,19 @@ def main(argv=None):
     a.set_defaults(func=cmd_list)
     a = sub.add_parser("next", help="show next run of each job")
     a.set_defaults(func=cmd_next)
-    a = sub.add_parser("holidays", help="show Chilean feriados")
+    a = sub.add_parser("holidays", help="show public holidays for your country")
     a.add_argument("year", type=int, nargs="?")
     a.set_defaults(func=cmd_holidays)
+    a = sub.add_parser("config", help="show or set country and timezone")
+    a.add_argument("--country", help="2-letter ISO country code (holidays source)")
+    a.add_argument("--tz", help="IANA timezone, e.g. America/Santiago")
+    a.set_defaults(func=cmd_config)
     a = sub.add_parser("run", help="daemon loop")
     a.add_argument("--once", action="store_true", help="one check, then exit")
     a.set_defaults(func=cmd_run)
 
     args = p.parse_args(argv)
+    load_config()
     args.cmd_tail = cmd_tail
     args.func(args)
 
