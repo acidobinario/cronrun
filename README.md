@@ -1,15 +1,37 @@
-# cronrun
+<h1 align="center">cronrun</h1>
 
-A tiny cron-like job runner for Chile: times in **America/Santiago** (DST
-handled), **skips feriados**, adds **random jitter** per run, and lets you turn
+<p align="center"><strong>cron for Chile — Santiago time, skips feriados, ±jitter, on/off without restarts.</strong></p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-red.svg"></a>
+  <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-blue.svg">
+  <img alt="Dependencies: none" src="https://img.shields.io/badge/dependencies-none-success.svg">
+  <img alt="Platform: linux" src="https://img.shields.io/badge/platform-linux-lightgrey.svg">
+  <img alt="Timezone: America/Santiago" src="https://img.shields.io/badge/tz-America%2FSantiago-informational.svg">
+</p>
+
+A tiny cron-like job runner: times in **America/Santiago** (DST handled),
+**skips feriados**, adds **random jitter** per run, and lets you turn
 individual jobs **on/off** without restarting anything.
 
-```
+```bash
 cronrun add morning --at 09:00 -- /path/to/job.sh arg
 cronrun add evening --at 18:00 -- /path/to/other.sh
 cronrun off morning        # suspend one job, takes effect within ~30s
 cronrun on morning
 cronrun next               # when each job will actually run
+```
+
+What that looks like:
+
+```
+$ cronrun list
+morning         on   09:00 ±120s mon-fri nofer   report.sh --daily   last: 2026-12-28
+evening         on   18:00 ±120s mon-fri nofer   closeout.sh         last: 2026-12-28
+
+$ cronrun next
+morning         2026-12-29T09:01:37-03:00
+evening         2026-12-29T17:58:44-03:00
 ```
 
 No dependencies. One Python file. State in `~/.cronrun/`.
@@ -24,7 +46,7 @@ No dependencies. One Python file. State in `~/.cronrun/`.
 ## Install
 
 ```bash
-git clone <your repo> ~/dev/cronrun
+git clone https://github.com/acidobinario/cronrun ~/dev/cronrun
 mkdir -p ~/.local/bin
 ln -s ~/dev/cronrun/cronrun ~/.local/bin/cronrun   # if ~/.local/bin is in PATH
 ```
