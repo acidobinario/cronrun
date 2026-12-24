@@ -151,3 +151,9 @@ and offline fallback, and the add/on/off/rm CLI flow.
   shouldn't go out at 11pm after a reboot).
 - Commands are not run in a shell: no pipes, `&&` or env expansion. Wrap those
   in a script.
+
+## License
+
+[MITNC-1.1](https://github.com/the-shop/mitnc) — MIT-style permissive terms
+for everyone except Excluded Parties (see [LICENSE](LICENSE)). Source-available,
+not OSI open source.
