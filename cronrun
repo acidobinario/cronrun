@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""cronrun — run commands on a schedule in Chile time, skipping feriados.
+
+Examples:
+  cronrun add morning --at 09:00 -- /path/to/job.sh arg
+  cronrun add evening --at 18:00 -- /path/to/other.sh
+  cronrun off morning              # suspend one job (no daemon restart needed)
+  cronrun on morning
+  cronrun list
+  cronrun next                     # when each job will next run
+  cronrun holidays                 # show cached/known feriados
+  cronrun run                      # daemon loop (keep running: nohup, tmux, systemd)
+
+Defaults: mon-fri, feriados skipped, times in America/Santiago (DST handled),
+random jitter of ±--jitter seconds (default 120) re-rolled per day, missed runs
+fire up to 15 min late. State lives in ~/.cronrun/ (jobs.json, state.json,
+holidays.json, logs/).
+"""
+import argparse
+import json
+import random
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("America/Santiago")
+DIR = Path.home() / ".cronrun"
+JOBS_FILE = DIR / "jobs.json"
+STATE_FILE = DIR / "state.json"
+HOLIDAYS_FILE = DIR / "holidays.json"
+LOG_DIR = DIR / "logs"
+GRACE = 15 * 60  # run a missed job up to this many seconds late, then skip
+HOLIDAY_TTL_DAYS = 30  # re-fetch a year's feriados if cached older than this
+NAGER = "https://date.nager.at/api/v3/PublicHolidays/{year}/CL"
+DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+def save(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def parse_days(spec):
+    if spec == "all":
+        return set(range(7))
+    out = set()
+    for part in spec.split(","):
+        for tok in part.split("-") if "-" in part else [part]:
+            if tok not in DAY_NAMES:
+                raise ValueError(f"unknown day {tok!r} (use mon..sun, 'mon-fri' or 'all')")
+        if "-" in part:
+            a, b = part.split("-", 1)
+            i, j = sorted((DAY_NAMES.index(a), DAY_NAMES.index(b)))
+            out.update(range(i, j + 1))
+        else:
+            out.add(DAY_NAMES.index(part))
+    if not out:
+        raise ValueError(f"no valid days in {spec!r}")
+    return out
+
+
+def parse_at(s):
+    try:
+        h, m = s.split(":")
+        h, m = int(h), int(m)
+        if 0 <= h < 24 and 0 <= m < 60:
+            return h, m
+    except ValueError:
+        pass
+    raise ValueError(f"bad time {s!r} (use HH:MM, 24h)")
+
+
+def run_at(job, day):
+    """Exact run moment for a job on a date: base time + per-day fixed jitter."""
+    h, m = parse_at(job["at"])
+    t = datetime(day.year, day.month, day.day, h, m, tzinfo=TZ)
+    jitter = job.get("jitter", 0)
+    if jitter > 0:
+        rnd = random.Random(f"{job['name']}|{day.isoformat()}")
+        t += timedelta(seconds=round(rnd.uniform(-jitter, jitter)))
+    return t
+
+
+def holiday_dates(year):
+    """Set of 'YYYY-MM-DD' feriados in Chile for a year, cached in a file."""
+    cache = load(HOLIDAYS_FILE, {})
+    entry = cache.get(str(year))
+    stale_before = (date.today() - timedelta(days=HOLIDAY_TTL_DAYS)).isoformat()
+    if entry and entry.get("fetched", "") > stale_before:
+        return set(entry["dates"])
+    try:
+        with urllib.request.urlopen(NAGER.format(year=year), timeout=15) as r:
+            items = json.load(r)
+        dates = sorted({i["date"] for i in items})
+    except (OSError, ValueError) as e:
+        if entry:
+            print(f"cronrun: warning: feriados {year} fetch failed, using stale cache: {e}", file=sys.stderr)
+            return set(entry["dates"])
+        print(f"cronrun: warning: no feriados known for {year}: {e}", file=sys.stderr)
+        return set()
+    cache[str(year)] = {"dates": dates, "fetched": date.today().isoformat()}
+    save(HOLIDAYS_FILE, cache)
+    return set(dates)
+
+
+def job_matches_day(job, day, feriados):
+    return (
+        (day.isoweekday() - 1) in parse_days(job.get("days", "mon-fri"))
+        and not (job.get("skip_holidays", True) and day.isoformat() in feriados)
+    )
+
+
+def tick(jobs, state, now, feriados, spawn):
+    """Run every job whose moment has arrived. Returns names that ran."""
+    ran = []
+    for job in jobs:
+        name = job["name"]
+        if not job.get("enabled", True):
+            continue
+        day = now.date()
+        if not job_matches_day(job, day, feriados):
+            continue
+        t = run_at(job, day)
+        if not (t <= now <= t + timedelta(seconds=GRACE)):
+            continue
+        if state.get(name) == day.isoformat():
+            continue
+        try:
+            spawn(job, t)
+        except OSError as e:
+            print(f"cronrun: error: cannot start {name}: {e}", file=sys.stderr)
+            continue
+        state[name] = day.isoformat()
+        ran.append(name)
+    return ran
+
+
+def spawn(job, t):
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log = LOG_DIR / f"{job['name']}.log"
+    with open(log, "ab") as f:
+        f.write(f"--- {t.isoformat()} {' '.join(job['command'])}\n".encode())
+        subprocess.Popen(
+            job["command"], stdout=f, stderr=f, start_new_session=True, cwd=str(Path.home())
+        )
+
+
+def next_run(job, now):
+    day = now.date()
+    for _ in range(400):
+        if job_matches_day(job, day, holiday_dates(day.year)):
+            t = run_at(job, day)
+            if t > now:
+                return t
+        day += timedelta(days=1)
+    return None
+
+
+def jobs_all():
+    return load(JOBS_FILE, {}).get("jobs", [])
+
+
+def cmd_add(args):
+    cmd = list(args.cmd_tail)
+    if not cmd:
+        sys.exit("cronrun: no command given (put it after --)")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.name):
+        sys.exit(f"cronrun: bad name {args.name!r} (letters, digits, . _ -)")
+    jobs = jobs_all()
+    if any(j["name"] == args.name for j in jobs):
+        sys.exit(f"cronrun: job {args.name!r} already exists")
+    if args.jitter < 0:
+        sys.exit("cronrun: --jitter must be >= 0")
+    try:
+        parse_at(args.at)
+        parse_days(args.days)
+    except ValueError as e:
+        sys.exit(f"cronrun: {e}")
+    job = {
+        "name": args.name,
+        "at": args.at,
+        "jitter": args.jitter,
+        "days": args.days,
+        "skip_holidays": not args.no_skip_holidays,
+        "enabled": True,
+        "command": cmd,
+    }
+    save(JOBS_FILE, {"jobs": jobs + [job]})
+    print(f"cronrun: added {args.name}: {args.at} ±{args.jitter}s {args.days} -> {' '.join(cmd)}")
+
+
+def cmd_rm(args):
+    jobs = jobs_all()
+    rest = [j for j in jobs if j["name"] != args.name]
+    if len(rest) == len(jobs):
+        sys.exit(f"cronrun: no job {args.name!r}")
+    save(JOBS_FILE, {"jobs": rest})
+    print(f"cronrun: removed {args.name}")
+
+
+def cmd_toggle(args, enabled):
+    jobs = jobs_all()
+    job = next((j for j in jobs if j["name"] == args.name), None)
+    if not job:
+        sys.exit(f"cronrun: no job {args.name!r}")
+    job["enabled"] = enabled
+    save(JOBS_FILE, {"jobs": jobs})
+    print(f"cronrun: {args.name} {'on' if enabled else 'off'}")
+
+
+def cmd_list(_args):
+    jobs = jobs_all()
+    if not jobs:
+        print("cronrun: no jobs (cronrun add ...)")
+        return
+    state = load(STATE_FILE, {})
+    for j in jobs:
+        sched = f"{j['at']} ±{j.get('jitter', 0)}s {j.get('days', 'mon-fri')}"
+        if j.get("skip_holidays", True):
+            sched += " nofer"
+        flag = "on " if j.get("enabled", True) else "off"
+        print(f"{j['name'].ljust(16)}{flag}  {sched.ljust(34)}{' '.join(j['command']).ljust(28)}last: {state.get(j['name'], '-')}")
+
+
+def cmd_next(_args):
+    now = datetime.now(TZ)
+    for j in jobs_all():
+        t = next_run(j, now)
+        if not j.get("enabled", True):
+            print(f"{j['name'].ljust(16)}(off)")
+        elif t:
+            print(f"{j['name'].ljust(16)}{t.isoformat()}")
+        else:
+            print(f"{j['name'].ljust(16)}never (check --days)")
+
+
+def cmd_holidays(args):
+    year = args.year or datetime.now(TZ).year
+    dates = holiday_dates(year)
+    if not dates:
+        sys.exit(f"cronrun: no feriados known for {year} (fetch failed?)")
+    names = {i["date"]: i["localName"] for i in _holiday_items(year)}
+    for d in sorted(dates):
+        print(f"{d}  {names.get(d, '')}")
+
+
+def _holiday_items(year):
+    try:
+        with urllib.request.urlopen(NAGER.format(year=year), timeout=15) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return []
+
+
+def cmd_run(args):
+    print(f"cronrun: daemon on {TZ.key}; jobs: {JOBS_FILE}")
+    cmd_next(None)
+    while True:
+        now = datetime.now(TZ)
+        try:
+            jobs = jobs_all()
+            state = load(STATE_FILE, {})
+        except json.JSONDecodeError as e:
+            print(f"cronrun: bad jobs/state json: {e}", file=sys.stderr)
+            jobs = []
+        if jobs:
+            ran = tick(jobs, state, now, holiday_dates(now.year), spawn)
+            if ran:
+                save(STATE_FILE, state)
+                print(f"{now.isoformat()} ran: {', '.join(ran)}")
+        if args.once:
+            return
+        time.sleep(30)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # split the command (everything after the first --) before argparse:
+    # a REMAINDER positional swallows the options (python bpo-17050)
+    cmd_tail = []
+    if "--" in argv:
+        i = argv.index("--")
+        cmd_tail, argv = argv[i + 1:], argv[:i]
+
+    p = argparse.ArgumentParser(prog="cronrun", description=__doc__.split("\n", 1)[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("add", help="add a job (options before --)")
+    a.add_argument("name")
+    a.add_argument("--at", required=True, help="HH:MM 24h, Chile time")
+    a.add_argument("--jitter", type=int, default=120, help="random ± seconds per day (default 120)")
+    a.add_argument("--days", default="mon-fri", help="mon-fri, mon,wed,fri or all")
+    a.add_argument("--no-skip-holidays", action="store_true", help="run on feriados too")
+    a.set_defaults(func=cmd_add)
+
+    for name, flag in (("on", True), ("off", False)):
+        a = sub.add_parser(name, help=f"turn a job {name}")
+        a.add_argument("name")
+        a.set_defaults(func=lambda args, flag=flag: cmd_toggle(args, flag))
+
+    a = sub.add_parser("rm", help="remove a job")
+    a.add_argument("name")
+    a.set_defaults(func=cmd_rm)
+    a = sub.add_parser("list", help="list jobs")
+    a.set_defaults(func=cmd_list)
+    a = sub.add_parser("next", help="show next run of each job")
+    a.set_defaults(func=cmd_next)
+    a = sub.add_parser("holidays", help="show Chilean feriados")
+    a.add_argument("year", type=int, nargs="?")
+    a.set_defaults(func=cmd_holidays)
+    a = sub.add_parser("run", help="daemon loop")
+    a.add_argument("--once", action="store_true", help="one check, then exit")
+    a.set_defaults(func=cmd_run)
+
+    args = p.parse_args(argv)
+    args.cmd_tail = cmd_tail
+    args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
