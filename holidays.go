@@ -22,11 +22,11 @@ type holidayEntry struct {
 var holidayClient = &http.Client{Timeout: 15 * time.Second}
 
 func HolidayDates(year int) map[string]bool {
-	if Country == "" {
+	if C().Country == "" {
 		warnOnce("no-country", "no country set, holidays not skipped")
 		return nil
 	}
-	key := fmt.Sprintf("%s:%d", Country, year)
+	key := fmt.Sprintf("%s:%d", C().Country, year)
 	var cache map[string]holidayEntry
 	if err := readJSON(HolidaysFile, &cache); err != nil && !errors.Is(err, os.ErrNotExist) {
 		warn("bad %s: %v", HolidaysFile, err)
@@ -41,10 +41,10 @@ func HolidayDates(year int) map[string]bool {
 	dates, names, err := fetchHolidays(year)
 	if err != nil {
 		if ok {
-			warn("holidays %s %d fetch failed, using stale cache: %v", Country, year, err)
+			warn("holidays %s %d fetch failed, using stale cache: %v", C().Country, year, err)
 			return toSet(entry.Dates)
 		}
-		warn("no holidays known for %s %d: %v", Country, year, err)
+		warn("no holidays known for %s %d: %v", C().Country, year, err)
 		return nil
 	}
 	cache[key] = holidayEntry{Dates: dates, Names: names, Fetched: time.Now().Format("2006-01-02")}
@@ -53,7 +53,7 @@ func HolidayDates(year int) map[string]bool {
 }
 
 func HolidayNames(year int) map[string]string {
-	key := fmt.Sprintf("%s:%d", Country, year)
+	key := fmt.Sprintf("%s:%d", C().Country, year)
 	var cache map[string]holidayEntry
 	if err := readJSON(HolidaysFile, &cache); err != nil {
 		return nil
@@ -65,13 +65,13 @@ func HolidayNames(year int) map[string]string {
 }
 
 func fetchHolidays(year int) ([]string, map[string]string, error) {
-	resp, err := holidayClient.Get(fmt.Sprintf(nagerURL, year, Country))
+	resp, err := holidayClient.Get(fmt.Sprintf(nagerURL, year, C().Country))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		warnOnce("nager-404-"+Country, "nager.date has no holiday data for country %q", Country)
+		warnOnce("nager-404-"+C().Country, "nager.date has no holiday data for country %q", C().Country)
 		return []string{}, map[string]string{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {

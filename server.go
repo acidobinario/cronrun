@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -20,9 +21,18 @@ import (
 var webFS embed.FS
 
 var (
-	daemon *Daemon
-	token  string
+	daemonP atomic.Pointer[Daemon]
+	tokenV  atomic.Value // string
 )
+
+func getDaemon() *Daemon { return daemonP.Load() }
+
+func setToken(t string) { tokenV.Store(t) }
+
+func getToken() string {
+	t, _ := tokenV.Load().(string)
+	return t
+}
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -46,7 +56,7 @@ func buildMux() http.Handler {
 		w.Write(html)
 	})
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		replyJSON(w, http.StatusOK, map[string]any{"ok": true, "tz": TZ.String(), "country": Country})
+		replyJSON(w, http.StatusOK, map[string]any{"ok": true, "tz": C().TZ.String(), "country": C().Country})
 	})
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
 		out, err := getOverview()
@@ -59,7 +69,7 @@ func buildMux() http.Handler {
 	mux.HandleFunc("GET /api/calendar", func(w http.ResponseWriter, r *http.Request) {
 		year, errY := strconv.Atoi(r.URL.Query().Get("year"))
 		month, errM := strconv.Atoi(r.URL.Query().Get("month"))
-		n := time.Now().In(TZ)
+		n := time.Now().In(C().TZ)
 		if errY != nil {
 			year = n.Year()
 		}
@@ -105,22 +115,22 @@ func buildMux() http.Handler {
 			replyJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 			return
 		}
-		if daemon == nil {
+		if getDaemon() == nil {
 			replyJSON(w, http.StatusConflict, map[string]string{"error": "UI is not scheduling; no daemon running"})
 			return
 		}
-		if err := daemon.RunNow(j); err != nil {
+		if err := getDaemon().RunNow(j); err != nil {
 			replyJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
 		replyJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST /api/jobs/{name}/kill", func(w http.ResponseWriter, r *http.Request) {
-		if daemon == nil {
+		if getDaemon() == nil {
 			replyJSON(w, http.StatusConflict, map[string]string{"error": "no daemon running"})
 			return
 		}
-		if err := daemon.Kill(r.PathValue("name")); err != nil {
+		if err := getDaemon().Kill(r.PathValue("name")); err != nil {
 			replyJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
@@ -231,7 +241,7 @@ func sortedKeys[V any](m map[string]V) []string {
 
 func getOverview() (map[string]any, error) {
 	LoadConfig()
-	n := time.Now().In(TZ)
+	n := time.Now().In(C().TZ)
 	jobs, err := LoadJobs()
 	if err != nil {
 		return nil, err
@@ -248,7 +258,8 @@ func getOverview() (map[string]any, error) {
 		}
 	}
 	out := []map[string]any{}
-	for i := range jobs {		j := &jobs[i]
+	for i := range jobs {
+		j := &jobs[i]
 		next := ""
 		if t := NextRun(j, n); t != nil {
 			next = t.Format(time.RFC3339)
@@ -260,7 +271,7 @@ func getOverview() (map[string]any, error) {
 			"timeout": j.TimeoutSecs(), "retries": j.Retries, "docker": j.Docker,
 			"webhook": j.Webhook, "catch_up": j.CatchUp,
 			"next": next, "last": state[j.Name].Date,
-			"status": lastStatus[j.Name], "running": daemon != nil && daemon.Running(j.Name),
+			"status": lastStatus[j.Name], "running": getDaemon() != nil && getDaemon().Running(j.Name),
 		})
 	}
 	recent := runs
@@ -272,9 +283,9 @@ func getOverview() (map[string]any, error) {
 		recent[i], recent[k] = recent[k], recent[i]
 	}
 	return map[string]any{
-		"country": Country, "tz": TZ.String(), "now": n.Format(time.RFC3339Nano),
+		"country": C().Country, "tz": C().TZ.String(), "now": n.Format(time.RFC3339Nano),
 		"jobs": out, "skips": sortedKeys(LoadSkips()), "runs": recent,
-		"scheduling": daemon != nil,
+		"scheduling": getDaemon() != nil,
 	}, nil
 }
 
@@ -298,7 +309,7 @@ func getCalendar(year, month int) map[string]any {
 		}
 		ran[iso][r.Job] = true
 	}
-	day := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, TZ)
+	day := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, C().TZ)
 	firstWeekday := (int(day.Weekday()) + 6) % 7
 	var days []map[string]any
 	for day.Month() == time.Month(month) {
@@ -329,6 +340,7 @@ func apiAddJob(body map[string]any) *apiError {
 	if j.Days == "" {
 		j.Days = "mon-fri"
 	}
+	j.Jitter = 120
 	if v, ok := body["jitter"].(float64); ok {
 		j.Jitter = int(v)
 	}
@@ -564,9 +576,9 @@ func apiRemoveJob(name string) error {
 
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token != "" && r.URL.Path != "/" {
+		if getToken() != "" && r.URL.Path != "/" {
 			got := r.Header.Get("Authorization")
-			if got != "Bearer "+token && r.URL.Query().Get("token") != token {
+			if got != "Bearer "+getToken() && r.URL.Query().Get("token") != getToken() {
 				replyJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
@@ -577,14 +589,14 @@ func authMiddleware(next http.Handler) http.Handler {
 
 func serveCmd(host string, port int, noSchedule bool) {
 	LoadConfig()
-	token = os.Getenv("CRONRUN_TOKEN")
+	setToken(os.Getenv("CRONRUN_TOKEN"))
 	if !noSchedule {
 		lock, err := acquireLock()
 		if err != nil {
 			fatal("%v", err)
 		}
 		defer lock.Close()
-		daemon = NewDaemon()
+		daemonP.Store(NewDaemon())
 	}
 	mux := buildMux()
 	srv := &http.Server{Addr: fmt.Sprintf("%s:%d", host, port), Handler: authMiddleware(mux)}
@@ -596,9 +608,9 @@ func serveCmd(host string, port int, noSchedule bool) {
 	if noSchedule {
 		mode = " — not scheduling"
 	}
-	say("web ui on http://%s:%d (tz %s, country %s)%s", host, port, TZ, Country, mode)
+	say("web ui on http://%s:%d (tz %s, country %s)%s", host, port, C().TZ, C().Country, mode)
 	if !noSchedule {
-		go daemon.Run(ctx)
+		go daemonP.Load().Run(ctx)
 	}
 	select {
 	case err := <-errCh:

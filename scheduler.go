@@ -20,14 +20,25 @@ const (
 	tickEvery = 30 * time.Second
 )
 
-var Now = time.Now
+type nowFn func() time.Time
+
+var nowV atomic.Value
+
+func Now() time.Time {
+	if f, ok := nowV.Load().(nowFn); ok {
+		return f()
+	}
+	return time.Now()
+}
+
+func SetNowFn(f nowFn) { nowV.Store(f) }
 
 func RunAt(j *Job, day time.Time) time.Time {
 	h, m, err := ParseAt(j.At)
 	if err != nil {
 		return time.Time{}
 	}
-	t := time.Date(day.Year(), day.Month(), day.Day(), h, m, 0, 0, TZ)
+	t := time.Date(day.Year(), day.Month(), day.Day(), h, m, 0, 0, C().TZ)
 	if j.Jitter > 0 {
 		h1 := fnvMix(j.Name, day.Format("2006-01-02"))
 		r := rand.New(rand.NewPCG(h1, h1^0x9E3779B97F4A7C15))
@@ -108,7 +119,7 @@ func (d *Daemon) defaultExec(j *Job, trigger string, attempt int) error {
 		n := Now()
 		e := RunEntry{
 			ID: runID(j.Name, n), Job: j.Name,
-			Start: n.In(TZ).Format(time.RFC3339), End: n.In(TZ).Format(time.RFC3339),
+			Start: n.In(C().TZ).Format(time.RFC3339), End: n.In(C().TZ).Format(time.RFC3339),
 			Status: "fail", Trigger: trigger, Attempt: attempt, Error: err.Error(),
 		}
 		AppendRun(e)
@@ -165,7 +176,7 @@ func (d *Daemon) shutdown() {
 
 func (d *Daemon) Tick() {
 	LoadConfig()
-	n := Now().In(TZ)
+	n := Now().In(C().TZ)
 	jobs, err := LoadJobs()
 	if err != nil {
 		warn("bad %s: %v", JobsFile, err)
@@ -259,7 +270,7 @@ func (d *Daemon) launch(j *Job, trigger string, attempt int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(f, "--- %s %s %s\n", trigger, n.In(TZ).Format(time.RFC3339), strings.Join(argv, " "))
+	fmt.Fprintf(f, "--- %s %s %s\n", trigger, n.In(C().TZ).Format(time.RFC3339), strings.Join(argv, " "))
 
 	c := &child{id: id, job: j, start: n, logPath: logPath, manual: trigger == "manual", done: make(chan struct{})}
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -268,16 +279,18 @@ func (d *Daemon) launch(j *Job, trigger string, attempt int) (string, error) {
 	c.cmd = cmd
 
 	AppendRun(RunEntry{
-		ID: id, Job: j.Name, Start: n.In(TZ).Format(time.RFC3339),
+		ID: id, Job: j.Name, Start: n.In(C().TZ).Format(time.RFC3339),
 		Status: "running", Trigger: trigger, Attempt: attempt,
 	})
 	if err := cmd.Start(); err != nil {
 		f.Close()
+		end := Now().In(C().TZ).Format(time.RFC3339)
 		UpdateRun(id, func(e *RunEntry) {
-			e.End = Now().In(TZ).Format(time.RFC3339)
+			e.End = end
 			e.Status = "fail"
 			e.Error = err.Error()
 		})
+		d.finishRun(j, trigger, attempt, "fail", nil, err.Error(), n, Now(), logPath)
 		return id, err
 	}
 	UpdateRun(id, func(e *RunEntry) { e.Pid = cmd.Process.Pid })
@@ -307,7 +320,7 @@ func (d *Daemon) launch(j *Job, trigger string, attempt int) (string, error) {
 		}
 		end := Now()
 		UpdateRun(id, func(e *RunEntry) {
-			e.End = end.In(TZ).Format(time.RFC3339)
+			e.End = end.In(C().TZ).Format(time.RFC3339)
 			e.Status = status
 			ec := code
 			e.ExitCode = &ec

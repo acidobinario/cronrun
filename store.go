@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,11 +27,24 @@ var (
 	SecretsFile  = filepath.Join(Dir, "secrets.json")
 	LockFile     = filepath.Join(Dir, "daemon.lock")
 	LogDir       = filepath.Join(Dir, "logs")
-
-	Country = ""
-	TZ      = time.UTC
-	Cfg     Config
 )
+
+// confState is an immutable snapshot of configuration, swapped atomically so
+// the scheduler thread and HTTP handlers never race on it.
+type confState struct {
+	Country       string
+	TZ            *time.Location
+	NotifyWebhook string
+}
+
+var confP atomic.Pointer[confState]
+
+func C() *confState {
+	if c := confP.Load(); c != nil {
+		return c
+	}
+	return &confState{TZ: time.UTC}
+}
 
 func envDir() string {
 	if d := os.Getenv("CRONRUN_DIR"); d != "" {
@@ -86,7 +100,7 @@ func LoadConfig() {
 		warn("bad tz %q, using UTC", cfg.TZ)
 		loc = time.UTC
 	}
-	Cfg, Country, TZ = cfg, cfg.Country, loc
+	confP.Store(&confState{Country: cfg.Country, TZ: loc, NotifyWebhook: cfg.NotifyWebhook})
 }
 
 func detectTZ() string {
@@ -477,9 +491,14 @@ func fatal(f string, a ...any) {
 	os.Exit(1)
 }
 
-var warned = map[string]bool{}
+var (
+	warned   = map[string]bool{}
+	warnedMu sync.Mutex
+)
 
 func warnOnce(key, f string, a ...any) {
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
 	if !warned[key] {
 		warned[key] = true
 		warn(f, a...)

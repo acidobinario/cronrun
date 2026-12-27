@@ -310,7 +310,7 @@ func cmdNext() {
 	if err != nil {
 		fatal("%v", err)
 	}
-	n := time.Now().In(TZ)
+	n := time.Now().In(C().TZ)
 	for i := range jobs {
 		j := &jobs[i]
 		if !j.IsEnabled() {
@@ -327,7 +327,7 @@ func cmdNext() {
 
 func cmdHolidays(args []string) {
 	LoadConfig()
-	year := time.Now().In(TZ).Year()
+	year := time.Now().In(C().TZ).Year()
 	if len(args) == 1 {
 		var err error
 		year, err = strconv.Atoi(args[0])
@@ -337,7 +337,7 @@ func cmdHolidays(args []string) {
 	}
 	dates := HolidayDates(year)
 	if len(dates) == 0 {
-		fatal("no holidays known for %s %d", Country, year)
+		fatal("no holidays known for %s %d", C().Country, year)
 	}
 	names := HolidayNames(year)
 	for _, d := range sortedKeys(dates) {
@@ -357,12 +357,12 @@ func cmdConfig(args []string) {
 	fs.Parse(args)
 	LoadConfig()
 	if *country == "" && *tz == "" && *webhook == "" {
-		say("country: %s\ntz:      %s\nwebhook: %s", Country, TZ.String(), Cfg.NotifyWebhook)
+		say("country: %s\ntz:      %s\nwebhook: %s", C().Country, C().TZ.String(), C().NotifyWebhook)
 		return
 	}
 	var cfg Config
 	if err := readJSON(ConfigFile, &cfg); err != nil {
-		cfg = Config{Country: Country, TZ: TZ.String(), NotifyWebhook: Cfg.NotifyWebhook}
+		cfg = Config{Country: C().Country, TZ: C().TZ.String(), NotifyWebhook: C().NotifyWebhook}
 	}
 	if *country != "" {
 		if !regexp.MustCompile(`^[A-Za-z]{2}$`).MatchString(*country) {
@@ -387,7 +387,7 @@ func cmdConfig(args []string) {
 		fatal("%v", err)
 	}
 	LoadConfig()
-	say("country=%s tz=%s webhook=%s (applies within ~30s)", Country, TZ, Cfg.NotifyWebhook)
+	say("country=%s tz=%s webhook=%s (applies within ~30s)", C().Country, C().TZ, C().NotifyWebhook)
 }
 
 func cmdLogs(args []string) {
@@ -456,7 +456,7 @@ func cmdRun(args []string) {
 		fatal("%v", err)
 	}
 	defer lock.Close()
-	say("daemon on %s, country %s; jobs: %s", TZ, Country, JobsFile)
+	say("daemon on %s, country %s; jobs: %s", C().TZ, C().Country, JobsFile)
 	cmdNext()
 	d := NewDaemon()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

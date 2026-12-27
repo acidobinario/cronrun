@@ -67,7 +67,8 @@ func envList(m map[string]string, secrets map[string]string) ([]string, error) {
 }
 
 func dockerArgs(j *Job, secrets map[string]string) []string {
-	a := []string{"docker", "run", "--rm", "--name", "cronrun-" + j.Name}
+	name := fmt.Sprintf("cronrun-%s-%d", j.Name, time.Now().UnixNano())
+	a := []string{"docker", "run", "--rm", "--name", name}
 	for _, v := range j.Docker.Volumes {
 		a = append(a, "-v", v)
 	}
@@ -104,7 +105,7 @@ func webhookURL(j *Job) string {
 	if j.Webhook != nil {
 		return *j.Webhook
 	}
-	return Cfg.NotifyWebhook
+	return C().NotifyWebhook
 }
 
 func notifyFailure(j *Job, status string, code *int, start, end time.Time, logPath string) {
@@ -116,8 +117,8 @@ func notifyFailure(j *Job, status string, code *int, start, end time.Time, logPa
 		"job":       j.Name,
 		"status":    status,
 		"exit_code": code,
-		"start":     start.In(TZ).Format(time.RFC3339),
-		"end":       end.In(TZ).Format(time.RFC3339),
+		"start":     start.In(C().TZ).Format(time.RFC3339),
+		"end":       end.In(C().TZ).Format(time.RFC3339),
 		"log_tail":  tailFile(logPath, 2000),
 	}
 	b, _ := json.Marshal(payload)

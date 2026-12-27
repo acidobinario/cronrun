@@ -40,18 +40,18 @@ func testEnv(t *testing.T) {
 	}
 	writeJSON(HolidaysFile, cache, 0o644)
 	LoadConfig()
-	if Country != "CL" || TZ.String() != "America/Santiago" {
-		t.Fatalf("config not loaded: %s %s", Country, TZ)
+	if C().Country != "CL" || C().TZ.String() != "America/Santiago" {
+		t.Fatalf("config not loaded: %s %s", C().Country, C().TZ)
 	}
 	t.Cleanup(func() {
-		Now = time.Now
+		SetNowFn(time.Now)
 		warned = map[string]bool{}
 	})
 }
 
 func setNow(t *testing.T, y int, mo time.Month, d, h, m, s int) {
 	t.Helper()
-	Now = func() time.Time { return time.Date(y, mo, d, h, m, s, 0, TZ) }
+	SetNowFn(func() time.Time { return time.Date(y, mo, d, h, m, s, 0, C().TZ) })
 }
 
 func mkJob(name, at string, mut func(*Job)) Job {
@@ -129,13 +129,13 @@ func TestSubstituteSecrets(t *testing.T) {
 func TestRunAtJitter(t *testing.T) {
 	testEnv(t)
 	j := mkJob("j", "09:00", func(j *Job) { j.Jitter = 120 })
-	day := time.Date(2026, 12, 24, 12, 0, 0, 0, TZ)
+	day := time.Date(2026, 12, 24, 12, 0, 0, 0, C().TZ)
 	t1 := RunAt(&j, day)
 	t2 := RunAt(&j, day)
 	if !t1.Equal(t2) {
 		t.Fatal("jitter must be deterministic per day")
 	}
-	base := time.Date(2026, 12, 24, 9, 0, 0, 0, TZ)
+	base := time.Date(2026, 12, 24, 9, 0, 0, 0, C().TZ)
 	if d := t1.Sub(base); d > 120*time.Second || d < -120*time.Second {
 		t.Fatalf("jitter out of range: %v", d)
 	}
@@ -379,11 +379,11 @@ func TestHolidayCacheOffline(t *testing.T) {
 		t.Fatal("cache did not survive offline")
 	}
 	// a different country must not read CL entries
-	Country = "AR"
+	C().Country = "AR"
 	if HolidayDates(2026)["2026-12-25"] {
 		t.Fatal("cross-country cache leak")
 	}
-	Country = "CL"
+	C().Country = "CL"
 }
 
 func TestSecretsFilePerms(t *testing.T) {
@@ -510,8 +510,8 @@ func TestServerAPI(t *testing.T) {
 
 func TestServerAuth(t *testing.T) {
 	testEnv(t)
-	token = "sekrit"
-	t.Cleanup(func() { token = "" })
+	setToken("sekrit")
+	t.Cleanup(func() { setToken("") })
 	mux := buildMux()
 	srv := httptest.NewServer(authMiddleware(mux))
 	defer srv.Close()
@@ -552,9 +552,12 @@ func TestDockerArgs(t *testing.T) {
 		j.Command = []string{"python", "-c", "print(1)"}
 	})
 	argv := dockerArgs(&j, map[string]string{})
-	want := []string{"docker", "run", "--rm", "--name", "cronrun-j", "-v", "/h:/c",
-		"--network", "host", "-e", "K=v", "python:3.12", "python", "-c", "print(1)"}
-	if fmt.Sprint(argv) != fmt.Sprint(want) {
+	if argv[0] != "docker" || argv[1] != "run" || argv[2] != "--rm" || argv[3] != "--name" ||
+		!strings.HasPrefix(argv[4], "cronrun-j-") {
+		t.Fatalf("docker name prefix missing: %v", argv)
+	}
+	want := []string{"-v", "/h:/c", "--network", "host", "-e", "K=v", "python:3.12", "python", "-c", "print(1)"}
+	if fmt.Sprint(argv[5:]) != fmt.Sprint(want) {
 		t.Fatalf("docker args: %v", argv)
 	}
 }
