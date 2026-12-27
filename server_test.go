@@ -351,3 +351,43 @@ func TestRenameJob(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+func TestPauseOneJobForDay(t *testing.T) {
+	a := testServer(t)
+	setNow(t, 2026, 12, 28, 8, 0, 0)
+	one := mkJob("one", "09:00", func(j *Job) { j.CatchUp = true; j.Retries = 2 })
+	two := mkJob("two", "09:00", nil)
+	saveJob(t, []Job{one, two})
+	patch := func(body string, want int) {
+		t.Helper()
+		if code, _, raw := a.do("PATCH", "/api/jobs/one", body, nil); code != want {
+			t.Fatalf("%d: %s", code, raw)
+		}
+	}
+	patch(`{"date_pause":{"date":"2026-02-30","paused":true}}`, 400)
+	patch(`{"date_pause":{"date":"2026-12-28"}}`, 400)
+	for range 2 {
+		patch(`{"date_pause":{"date":"2026-12-28","paused":true}}`, 200)
+	}
+	j := FindJobMust(t, "one")
+	if len(j.SkipDates) != 1 || NextRun(j, Now()).Day() != 29 {
+		t.Fatalf("unexpected pause: %+v", j)
+	}
+	day := getCalendar(2026, 12)["days"].([]map[string]any)[27]
+	if fmt.Sprint(day["paused"]) != "[one]" || fmt.Sprint(day["projected"]) != "[two]" {
+		t.Fatal(day)
+	}
+	setNow(t, 2026, 12, 28, 9, 1, 0)
+	d := NewDaemon()
+	rec := &recorder{}
+	d.Exec = rec.exec
+	d.retryAt["one"] = Now().Add(-time.Minute)
+	d.Tick()
+	if len(rec.calls) != 1 || !strings.HasPrefix(rec.calls[0], "two:schedule:") {
+		t.Fatal(rec.calls)
+	}
+	patch(`{"date_pause":{"date":"2026-12-28","paused":false}}`, 200)
+	if FindJobMust(t, "one").pausedOn("2026-12-28") {
+		t.Fatal("pause still present")
+	}
+}

@@ -83,6 +83,10 @@ li .badge {margin-left:auto}
 dialog {width:min(560px,96%); max-height:92dvh; padding:22px; color:var(--fg)}
 dialog::backdrop {background:#05090dc9}
 pre {white-space:pre-wrap}
+.skip-tag {color:var(--skip)}
+.day-job {padding:10px 0;border-top:1px solid var(--line)}
+.day-job button {min-height:42px;flex-shrink:0}
+.day-job small {display:block}
 pre:empty {display:none}
 #meta b {white-space:nowrap}
 .fields {display:grid; grid-template-columns:repeat(2,1fr); gap:14px; margin:16px 0}
@@ -155,7 +159,7 @@ summary {padding:11px 0; border-top:1px solid var(--line)}
   </div>
   <div class="err" role="alert" id="calerr"></div>
   <div class="grid" id="grid"></div>
-  <p><small>Select a day to pause or resume all scheduled jobs for that date.</small></p>
+  <p><small>Select a day to pause one job or all jobs for that date.</small></p>
     <div class="legend">
       <span><i style="background:var(--hol)"></i>public holiday</span>
       <span><i style="background:var(--skip)"></i>manually paused</span>
@@ -164,7 +168,8 @@ summary {padding:11px 0; border-top:1px solid var(--line)}
       <span><i style="outline:2px solid var(--accent)"></i>today</span>
       <span><i style="border:1.5px dashed var(--dim)"></i>projected</span>
     </div>
-    <div class="legend" id="joblegend"></div>
+    <small>Ⅱ shows the number of individually paused jobs.</small>
+  <div class="legend" id="joblegend"></div>
 </section>
 </main>
 <dialog id="modal" aria-labelledby="title">
@@ -475,10 +480,11 @@ async function drawCal() {
       return chip(r.job, "ran", r.status);
     }).join("")
       + (d.projected || []).filter(n => !ranNames[n]).map(n => chip(n, "proj")).join("");
-    return `<button class="${cls.join(" ")}" onclick="showDay(${index})" aria-label="View ${d.date} ${esc(d.holiday)} ${d.skip ? 'paused' : ''}" title="${esc(d.holiday || "")}">
+    return `<button class="${cls.join(" ")}" onclick="showDay(${index})" aria-label="View ${d.date} ${esc(d.holiday)} ${d.skip ? 'paused' : d.paused?.length ? d.paused.length + ' jobs paused' : ''}" title="${esc(d.holiday || "")}">
       <div class="n">${+d.date.slice(8)}</div>
       ${d.holiday ? `<div class="hol">${esc(d.holiday)}</div>` : ""}
-      ${d.skip ? '<div class="skip-tag">paused</div>' : ""}
+      ${d.skip ? '<div class="skip-tag">paused</div>' : d.paused?.length ?
+        `<div class="skip-tag">Ⅱ ${d.paused.length}</div>` : ""}
       <div class="legend-runs">${chips}</div>
     </button>`;
   }).join("");
@@ -487,30 +493,54 @@ async function drawCal() {
 }
 
 function showDay(index) {
-  const {date,skip,holiday,runs,projected} = calendarDays[index];
+  const {date,skip,holiday,runs,projected=[],paused=[]} = calendarDays[index];
   openPanel(date);
   const entries = (runs || []).map(r => r.job + " · " + r.status);
-  for (const name of projected || []) {
-    if (!(runs || []).some(r => r.job === name)) entries.push(name + " · Projected");
-  }
   byId("output").textContent = [holiday, ...entries].filter(Boolean).join("\n");
-  const button = document.createElement("button");
-  button.className = "primary";
-  button.textContent = (skip ? "Resume" : "Pause") + " all jobs for this day";
-  editor.append(button);
-  editor.onsubmit = async event => {
-    event.preventDefault();
-    button.disabled = true;
+  if (skip) {
+    const note = document.createElement("p");
+    note.textContent = "All jobs are paused. Resuming the day keeps individual pauses in place.";
+    editor.append(note);
+  }
+  for (const name of [...new Set([...projected,...paused])]) {
+    const isPaused = paused.includes(name);
+    const job = calJobs.find(j => j.name === name);
+    const row = document.createElement("div");
+    row.className = "row day-job";
+    row.innerHTML = `<div><strong>${esc(job?.emoji)} ${esc(name)}</strong>
+      <small>${isPaused ? "Paused for this day" : "Projected"}</small></div>`;
+    if (!skip) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "push";
+      button.textContent = isPaused ? "Resume" : "Pause";
+      button.setAttribute("aria-label", button.textContent + " " + name);
+      button.onclick = () => updateDay("PATCH", "/api/jobs/" + encodeURIComponent(name),
+        {date_pause:{date,paused:!isPaused}});
+      row.append(button);
+    }
+    editor.append(row);
+  }
+  const all = document.createElement("button");
+  all.type = "button";
+  all.className = "primary";
+  all.textContent = (skip ? "Resume" : "Pause") + " all jobs for this day";
+  all.onclick = () => skip ? updateDay("DELETE", "/api/skip/" + date)
+    : updateDay("POST", "/api/skip", {date});
+  editor.append(all);
+
+  async function updateDay(method,path,body) {
+    const controls = editor.querySelectorAll("button");
+    controls.forEach(button => button.disabled = true);
     try {
-      if (skip) await api("DELETE", "/api/skip/" + date);
-      else await api("POST", "/api/skip", {date});
-      if (editor.contains(button)) modal.close();
+      await api(method,path,body);
+      if (editor.contains(all)) modal.close();
       refresh();
     } catch (e) {
-      if (editor.contains(button)) byId("problem").textContent = e.message;
-      button.disabled = false;
+      if (editor.contains(all)) byId("problem").textContent = e.message;
+      controls.forEach(button => button.disabled = false);
     }
-  };
+  }
 }
 
 function shiftMonth(delta) {

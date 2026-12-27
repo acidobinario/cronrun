@@ -213,6 +213,7 @@ type Job struct {
 	At           string            `json:"at"`
 	Jitter       int               `json:"jitter"`
 	Days         string            `json:"days"`
+	SkipDates    []string          `json:"skip_dates,omitempty"`
 	SkipHolidays *bool             `json:"skip_holidays"`
 	Enabled      *bool             `json:"enabled"`
 	Command      []string          `json:"command"`
@@ -225,6 +226,19 @@ type Job struct {
 	CatchUp      bool              `json:"catch_up,omitempty"`
 	Emoji        string            `json:"emoji,omitempty"`
 	Color        string            `json:"color,omitempty"`
+}
+
+func (j *Job) pausedOn(date string) bool { return slices.Contains(j.SkipDates, date) }
+
+func (j *Job) setPaused(date string, paused bool) {
+	if paused {
+		if !j.pausedOn(date) {
+			j.SkipDates = append(j.SkipDates, date)
+			slices.Sort(j.SkipDates)
+		}
+	} else {
+		j.SkipDates = slices.DeleteFunc(j.SkipDates, func(d string) bool { return d == date })
+	}
 }
 
 func (j *Job) IsEnabled() bool     { return j.Enabled == nil || *j.Enabled }

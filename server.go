@@ -330,6 +330,12 @@ func getCalendar(year, month int) map[string]any {
 	var days []map[string]any
 	for day.Month() == time.Month(month) {
 		iso := day.Format("2006-01-02")
+		paused := []string{}
+		for i := range jobs {
+			if jobs[i].pausedOn(iso) {
+				paused = append(paused, jobs[i].Name)
+			}
+		}
 		var projected []string
 		if iso >= today {
 			for i := range jobs {
@@ -361,7 +367,7 @@ func getCalendar(year, month int) map[string]any {
 		}
 		days = append(days, map[string]any{
 			"date": iso, "weekday": (int(day.Weekday()) + 6) % 7,
-			"holiday": names[iso], "skip": skips[iso], "runs": marks, "projected": projected,
+			"holiday": names[iso], "skip": skips[iso], "paused": paused, "runs": marks, "projected": projected,
 		})
 		day = day.AddDate(0, 0, 1)
 	}
@@ -496,6 +502,14 @@ func apiPatchJob(name string, body map[string]any) *apiError {
 	j := &jobs[idx]
 	for k, v := range body {
 		switch k {
+		case "date_pause":
+			pause, _ := v.(map[string]any)
+			date, _ := pause["date"].(string)
+			paused, ok := pause["paused"].(bool)
+			if _, err := time.Parse(time.DateOnly, date); err != nil || !ok {
+				return eerr(400, "expected a valid date and a boolean paused value")
+			}
+			j.setPaused(date, paused)
 		case "name":
 			newName, _ := v.(string)
 			if !validJobName(newName) {

@@ -65,7 +65,7 @@ func dayOk(j *Job, day time.Time, hol, skips map[string]bool) bool {
 	}
 	iso := day.Format("2006-01-02")
 	wd := (int(day.Weekday()) + 6) % 7
-	return days[wd] && !skips[iso] && !(j.SkipsHolidays() && hol[iso])
+	return days[wd] && !skips[iso] && !j.pausedOn(iso) && !(j.SkipsHolidays() && hol[iso])
 }
 
 func NextRun(j *Job, from time.Time) *time.Time {
@@ -208,7 +208,7 @@ func (d *Daemon) Tick() {
 			continue
 		}
 		if d.hasRetry(j.Name) {
-			if d.popRetry(j.Name, n) && state[j.Name].Attempts < j.Retries+1 {
+			if d.popRetry(j.Name, n) && !skips[today] && !j.pausedOn(today) && state[j.Name].Attempts < j.Retries+1 {
 				d.start(j, "retry", state, today)
 			}
 			continue

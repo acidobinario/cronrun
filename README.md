@@ -204,9 +204,10 @@ the active view.
   **Logs** on the individual job.
 - **Secrets** — Save a value and reference it in a command as `${SECRET.NAME}`.
   Saving the same name again replaces its value.
-- **Calendar** — Select a date to see holidays, completed runs and projected
-  jobs. Confirm the pause or resume action to change all scheduled jobs for
-  that date.
+- **Calendar** — Select a date and choose **Pause** beside a projected job
+  to skip just that occurrence. Select the same date and choose **Resume**
+  to undo it. You can also pause the entire day. Resuming the day preserves
+  individual pauses. Pausing does not stop a job already in progress.
 
 The dashboard refreshes every 30 seconds and preserves unsaved edits.
 **Run now** and **Stop** require the built-in scheduler. With
