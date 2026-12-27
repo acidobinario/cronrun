@@ -223,6 +223,8 @@ type Job struct {
 	Docker       *DockerSpec       `json:"docker,omitempty"`
 	Webhook      *string           `json:"webhook,omitempty"`
 	CatchUp      bool              `json:"catch_up,omitempty"`
+	Emoji        string            `json:"emoji,omitempty"`
+	Color        string            `json:"color,omitempty"`
 }
 
 func (j *Job) IsEnabled() bool     { return j.Enabled == nil || *j.Enabled }
@@ -241,9 +243,33 @@ var (
 	jobEmoji = []string{"⏰", "🌙", "🚀", "☕", "📦", "🔧", "📧", "🧪", "🗄️", "⚡"}
 )
 
-func jobVisual(name string) (color, emoji string) {
-	r := rand.New(rand.NewPCG(fnvMix(name, "color"), fnvMix(name, "emoji")))
-	return jobPalette[r.IntN(len(jobPalette))], jobEmoji[r.IntN(len(jobEmoji))]
+// Visual returns the job's calendar visuals: explicit overrides when set,
+// otherwise a stable hash-derived pick from the palette.
+func (j *Job) Visual() (color, emoji string) {
+	defC, defE := func() (string, string) {
+		r := rand.New(rand.NewPCG(fnvMix(j.Name, "color"), fnvMix(j.Name, "emoji")))
+		return jobPalette[r.IntN(len(jobPalette))], jobEmoji[r.IntN(len(jobEmoji))]
+	}()
+	color, emoji = j.Color, j.Emoji
+	if color == "" {
+		color = defC
+	}
+	if emoji == "" {
+		emoji = defE
+	}
+	return color, emoji
+}
+
+var colorRe = regexp.MustCompile(`^#[0-9a-fA-F]{3,8}$`)
+
+func ValidVisual(emoji, color string) error {
+	if len([]rune(emoji)) > 8 {
+		return fmt.Errorf("emoji too long (max 8 characters)")
+	}
+	if color != "" && !colorRe.MatchString(color) {
+		return fmt.Errorf("bad color %q (use #RGB or #RRGGBB)", color)
+	}
+	return nil
 }
 
 type jobsFile struct {

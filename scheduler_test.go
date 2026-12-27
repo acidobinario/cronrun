@@ -68,9 +68,14 @@ func TestCalendarProjection(t *testing.T) {
 	if len(meta) != 3 || meta[0]["color"] == "" || meta[0]["emoji"] == "" {
 		t.Fatalf("job meta missing: %v", meta)
 	}
-	c1, e1 := jobVisual("j1")
-	if c2, e2 := jobVisual("j1"); c1 != c2 || e1 != e2 {
+	c1, e1 := j1.Visual()
+	if c2, e2 := j1.Visual(); c1 != c2 || e1 != e2 {
 		t.Fatal("job visuals must be stable")
+	}
+	j2v := mkJob("j2v", "09:00", func(j *Job) { j.Emoji = "🚀"; j.Color = "#ff6b6b" })
+	vc, ve := j2v.Visual()
+	if vc != "#ff6b6b" || ve != "🚀" {
+		t.Fatalf("override not used: %s %s", vc, ve)
 	}
 }
 

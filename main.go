@@ -108,6 +108,8 @@ func cmdAdd(args []string, tail []string, name string) {
 	webhook := fs.String("webhook", "", "webhook URL on failure, or 'none'")
 	noSkipHol := fs.Bool("no-skip-holidays", false, "run on holidays too")
 	catchUp := fs.Bool("catch-up", false, "run once on daemon start if today's slot was missed")
+	emoji := fs.String("emoji", "", "calendar emoji for this job (default: derived)")
+	vcolor := fs.String("color", "", "calendar color, #RRGGBB (default: derived)")
 	var envs, dVols, dEnvs listFlag
 	fs.Var(&envs, "env", "environment variable K=V (repeatable)")
 	img := fs.String("docker-image", "", "run the job in this docker image")
@@ -162,6 +164,10 @@ func cmdAdd(args []string, tail []string, name string) {
 	}
 	if *webhook != "" {
 		j.Webhook = webhookPtr(*webhook)
+	}
+	j.Emoji, j.Color = *emoji, *vcolor
+	if err := ValidVisual(j.Emoji, j.Color); err != nil {
+		fatal("%v", err)
 	}
 	LoadConfig()
 	fileMu.Lock()

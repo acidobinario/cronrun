@@ -270,7 +270,7 @@ func getOverview() (map[string]any, error) {
 			"command": strings.Join(j.Command, " "), "env": j.Env, "cwd": j.Cwd,
 			"timeout": j.TimeoutSecs(), "retries": j.Retries, "docker": j.Docker,
 			"webhook": j.Webhook, "catch_up": j.CatchUp,
-			"next": next, "last": state[j.Name].Date,
+			"next": next, "last": state[j.Name].Date, "emoji": j.Emoji, "color": j.Color,
 			"status": lastStatus[j.Name], "running": getDaemon() != nil && getDaemon().Running(j.Name),
 		})
 	}
@@ -319,7 +319,7 @@ func getCalendar(year, month int) map[string]any {
 	hol := HolidayDates(year)
 	meta := []map[string]any{}
 	for i := range jobs {
-		color, emoji := jobVisual(jobs[i].Name)
+		color, emoji := jobs[i].Visual()
 		meta = append(meta, map[string]any{
 			"name": jobs[i].Name, "color": color, "emoji": emoji, "enabled": jobs[i].IsEnabled(),
 		})
@@ -400,6 +400,11 @@ func apiAddJob(body map[string]any) *apiError {
 	}
 	if v, ok := body["catch_up"].(bool); ok {
 		j.CatchUp = v
+	}
+	j.Emoji = getStr("emoji")
+	j.Color = getStr("color")
+	if err := ValidVisual(j.Emoji, j.Color); err != nil {
+		return eerr(400, "%v", err)
 	}
 	if v, ok := body["webhook"].(string); ok {
 		j.Webhook = &v
@@ -584,6 +589,16 @@ func apiPatchJob(name string, body map[string]any) *apiError {
 		case "cwd":
 			s, _ := v.(string)
 			j.Cwd = s
+		case "emoji":
+			j.Emoji, _ = v.(string)
+			if err := ValidVisual(j.Emoji, j.Color); err != nil {
+				return eerr(400, "%v", err)
+			}
+		case "color":
+			j.Color, _ = v.(string)
+			if err := ValidVisual(j.Emoji, j.Color); err != nil {
+				return eerr(400, "%v", err)
+			}
 		default:
 			return eerr(400, "unknown field %q", k)
 		}

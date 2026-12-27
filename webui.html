@@ -192,7 +192,7 @@ function renderJobs(jobs) {
       <div class="row1">
         <label class="sw"><input type="checkbox" ${j.enabled ? "checked" : ""}
           onchange="patch('${esc(j.name)}',{enabled:this.checked})"><span></span></label>
-        <b>${esc(j.name)}</b>
+        <b>${esc(j.emoji || "")} ${esc(j.name)}</b>
         ${j.running ? '<span class="badge running">running</span>'
           : `<span class="badge ${j.status || "off"}">${esc(j.status || "never")}</span>`}
         ${j.catch_up ? '<span class="badge off">catch-up</span>' : ""}
@@ -213,6 +213,8 @@ function renderJobs(jobs) {
           <textarea data-f="env">${esc(envText(j.env))}</textarea></div>
         <div><label>docker image</label><input type="text" value="${esc(j.docker?.image ?? "")}" data-f="dimage"></div>
         <div><label>docker volumes</label><input type="text" value="${esc((j.docker?.volumes ?? []).join(","))}" data-f="dvols"></div>
+        <div><label>emoji</label><input type="text" value="${esc(j.emoji ?? "")}" data-f="emoji" placeholder="auto"></div>
+        <div><label>color</label><input type="text" value="${esc(j.color ?? "")}" data-f="color" placeholder="#RRGGBB"></div>
         <div><label>docker net</label><input type="text" value="${esc(j.docker?.network ?? "")}" data-f="dnet"></div>
         <div><label>docker workdir</label><input type="text" value="${esc(j.docker?.workdir ?? "")}" data-f="dwd"></div>
         <div class="wide holchk"><input type="checkbox" ${j.docker ? "checked" : ""} data-f="isdocker"><label>run in docker</label></div>
@@ -250,6 +252,8 @@ async function saveJob(btn) {
   body.docker = docker;
   body.env = envObj(body.env);
   body.webhook = body.webhook === "" ? null : body.webhook;
+  body.emoji = body.emoji === "" ? null : body.emoji;
+  body.color = body.color === "" ? null : body.color;
   try { await api("PATCH", "/api/jobs/" + box.dataset.name, body); refresh(); }
   catch (e) { document.getElementById("joberr").textContent = e.message; }
 }
