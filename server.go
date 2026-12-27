@@ -370,6 +370,10 @@ func getCalendar(year, month int) map[string]any {
 	}
 }
 
+func validJobName(name string) bool {
+	return name != "." && name != ".." && nameRe.MatchString(name)
+}
+
 func apiAddJob(body map[string]any) *apiError {
 	j := Job{}
 	getStr := func(k string) string { s, _ := body[k].(string); return s }
@@ -434,7 +438,7 @@ func apiAddJob(body map[string]any) *apiError {
 			}
 		}
 	}
-	if !nameRe.MatchString(j.Name) {
+	if !validJobName(j.Name) {
 		return eerr(400, "bad name %q (letters, digits, . _ -)", j.Name)
 	}
 	if _, _, err := ParseAt(j.At); err != nil {
@@ -492,6 +496,17 @@ func apiPatchJob(name string, body map[string]any) *apiError {
 	j := &jobs[idx]
 	for k, v := range body {
 		switch k {
+		case "name":
+			newName, _ := v.(string)
+			if !validJobName(newName) {
+				return eerr(400, "invalid job name")
+			}
+			for i := range jobs {
+				if jobs[i].Name == newName && newName != name {
+					return eerr(409, "job %q already exists", newName)
+				}
+			}
+			j.Name = newName
 		case "at":
 			s, _ := v.(string)
 			if _, _, err := ParseAt(s); err != nil {
@@ -603,8 +618,42 @@ func apiPatchJob(name string, body map[string]any) *apiError {
 			return eerr(400, "unknown field %q", k)
 		}
 	}
+	if j.Name != name {
+		if err := prepareRename(name, j.Name); err != nil {
+			return err
+		}
+	}
 	if err := SaveJobs(jobs); err != nil {
 		return eerr(500, "%v", err)
+	}
+	return nil
+}
+
+// Called under fileMu after all patch fields have been validated.
+// Keep history under its original name, including the last scheduled date.
+// Publish the new state before the scheduler can see the renamed job.
+func prepareRename(oldName, newName string) *apiError {
+	if d := getDaemon(); d != nil && (d.hasRetry(oldName) || d.hasRetry(newName)) {
+		return eerr(409, "wait for pending retries before renaming")
+	}
+	runs, err := LoadRuns()
+	if err != nil {
+		return eerr(500, "%v", err)
+	}
+	for _, run := range runs {
+		if (run.Job == oldName || run.Job == newName) && run.Status == "running" {
+			return eerr(409, "wait for the running job to finish before renaming")
+		}
+	}
+	var state State
+	if err := readJSON(StateFile, &state); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return eerr(500, "%v", err)
+	}
+	if entry, ok := state[oldName]; ok && entry.Date > state[newName].Date {
+		state[newName] = entry
+		if err := saveState(state); err != nil {
+			return eerr(500, "%v", err)
+		}
 	}
 	return nil
 }

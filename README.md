@@ -197,7 +197,7 @@ Open [the dashboard](http://127.0.0.1:8080) after starting the server.
 On desktop the calendar sits beside the job list. On phones it appears below
 the active view.
 
-- **Jobs** — Select **New job** or **Edit** to set a command, time and days.
+- **Jobs** — Select **New job** or **Edit** to set the job name, command and schedule.
   Expand the advanced settings for jitter, retries, timeouts, environment
   variables, webhooks, Docker and calendar markers.
 - **Runs** — Review recent results across jobs. For command output, select
@@ -214,6 +214,21 @@ The dashboard refreshes every 30 seconds and preserves unsaved edits.
 
 Set `CRONRUN_TOKEN` to require a bearer token. The dashboard prompts for it
 and stores it in the browser.
+
+### Editing a job
+
+This example schedules `daily-backup` for 06:00 on weekdays in Santiago,
+skips public holidays and allows two retries. With 120 seconds of jitter,
+the start time can vary from 05:58 to 06:02.
+
+To rename a job, change **Job name** and select **Save changes**. Past runs
+and logs keep the original name.
+
+<p align="center">
+  <a href="docs/edit-job.png">
+    <img src="docs/edit-job.png" alt="Edit daily-backup with the job name, command, weekday schedule and expanded timing and retry settings" width="560">
+  </a>
+</p>
 
 ## Docker
 

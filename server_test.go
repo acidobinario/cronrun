@@ -314,3 +314,40 @@ func FindJobMust(t *testing.T, name string) *Job {
 	}
 	return j
 }
+
+func TestRenameJob(t *testing.T) {
+	a := testServer(t)
+	if err := SaveJobs([]Job{{Name: "old", Command: []string{"echo", "two words"}}, {Name: "taken"}}); err != nil {
+		t.Fatal(err)
+	}
+	entry := StateEntry{Date: "2026-12-28", Attempts: 2}
+	if err := saveState(State{"old": entry}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"name":"taken"}`, 409},
+		{`{"name":".."}`, 400},
+		{`{"name":"bad/name"}`, 400},
+		{`{"name":"after","at":"25:00"}`, 400},
+		{`{"name":"after","at":"12:30"}`, 200},
+	} {
+		code, _, raw := a.do("PATCH", "/api/jobs/old", tc.body, nil)
+		if code != tc.want {
+			t.Fatalf("%s: %d %s", tc.body, code, raw)
+		}
+	}
+	j, err := FindJob("after")
+	if err != nil || j.At != "12:30" || len(j.Command) != 2 || j.Command[1] != "two words" || loadState()["after"] != entry {
+		t.Fatalf("rename lost job data: %+v %v", j, err)
+	}
+	if _, err := FindJob("old"); err == nil {
+		t.Fatal("old job still present")
+	}
+	AppendRun(RunEntry{Job: "after", Status: "running"})
+	if code, _, _ := a.do("PATCH", "/api/jobs/after", `{"name":"other"}`, nil); code != 409 {
+		t.Fatal(code)
+	}
+}

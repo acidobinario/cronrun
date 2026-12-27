@@ -289,7 +289,11 @@ function editJob(job) {
   openPanel(job ? "Edit " + j.name : "New job");
   editor.innerHTML = `
     <div class="fields">
-      ${job ? "" : '<label class="wide">Job name<input required data-f="name" placeholder="daily-backup"></label>'}
+      <label class="wide">Job name
+        <input required data-f="name" value="${esc(j.name)}" placeholder="daily-backup"
+          pattern="(?!\\.\\.?$)[a-zA-Z0-9._\\-]+" aria-describedby="nameHint" autocapitalize="none" spellcheck="false">
+        <small id="nameHint">Use letters, numbers, dots, underscores or hyphens.${job ? " Past runs and logs keep the original name." : ""}</small>
+      </label>
       <label class="wide">Command<input required data-f="command" value="${esc(j.command)}" spellcheck="false"></label>
       ${field("Start time","at",j.at,"time","required")}
       ${field("Days","days",j.days,"text","required")}
@@ -355,6 +359,7 @@ async function saveJob(job,btn) {
   delete body.colorpicker; delete body.colorauto;
   body.color = box.querySelector('[data-f="colorauto"]').checked ? null
     : box.querySelector('[data-f="colorpicker"]').value;
+  if (job && body.name === job.name) delete body.name;
   if (job && body.color === fullColor(job.color)?.toLowerCase()) delete body.color;
   if (job && body.command === job.command) delete body.command;
   if (job && editor.querySelector('[data-f=env]').value === envText(job.env)) delete body.env;
@@ -366,7 +371,10 @@ async function saveJob(job,btn) {
     tabs[0].click();
     refresh();
   } catch (e) {
-    if (editor.contains(btn)) byId("problem").textContent = e.message;
+    if (editor.contains(btn)) {
+      byId("problem").textContent = e.message;
+      byId("problem").scrollIntoView({block:"nearest"});
+    }
   } finally { btn.disabled = false; }
 }
 
