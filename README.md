@@ -12,16 +12,20 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="cronrun web UI — calendar with per-job projections, holiday and pause markers" width="720">
+  <a href="docs/screenshot.png">
+    <img src="docs/screenshot.png" alt="Cronrun dashboard with three sample jobs, completed and projected runs, Chilean holidays and a pause on December 31" width="100%">
+  </a>
 </p>
 
-A single Go binary that runs commands on a schedule: times in **your local
-timezone** (DST handled), **skips public holidays for your country**, adds
-**random jitter** per run, retries failures, tracks exit codes, and gives you
-a **calendar web UI** where you can pause days by hand. Born in Chile
-(feriados, `America/Santiago`); works in any of the ~110 countries
-[nager.date](https://date.nager.at) covers. Zero external dependencies — Go
-stdlib only.
+Cronrun schedules commands in your **local timezone**, handles daylight
+saving changes and can skip **public holidays** in the roughly 110 countries
+covered by [Nager.Date](https://date.nager.at). Add random jitter, retry
+failed commands and track exit codes from the CLI or the
+[web dashboard](#web-ui).
+
+The scheduler and responsive dashboard ship in one Go binary. The server
+uses the Go standard library, and the UI uses plain HTML, CSS and JavaScript.
+No frontend build step is required.
 
 ```
 $ cronrun list
@@ -189,11 +193,27 @@ cronrun serve                   # http://127.0.0.1:8080 — UI + scheduler
 cronrun serve --no-schedule     # UI only; `cronrun run` keeps firing the jobs
 ```
 
-Calendar with holidays, manually paused days and per-run status dots (click a
-day to pause/resume everything that day), a job editor (at/jitter/days/
-timeout/retries/env/docker/webhook), run-now and kill buttons, secrets panel
-and recent-run history. Set `CRONRUN_TOKEN` to require a bearer token (the UI
-prompts for it once).
+Open [the dashboard](http://127.0.0.1:8080) after starting the server.
+On desktop the calendar sits beside the job list. On phones it appears below
+the active view.
+
+- **Jobs** — Select **New job** or **Edit** to set a command, time and days.
+  Expand the advanced settings for jitter, retries, timeouts, environment
+  variables, webhooks, Docker and calendar markers.
+- **Runs** — Review recent results across jobs. For command output, select
+  **Logs** on the individual job.
+- **Secrets** — Save a value and reference it in a command as `${SECRET.NAME}`.
+  Saving the same name again replaces its value.
+- **Calendar** — Select a date to see holidays, completed runs and projected
+  jobs. Confirm the pause or resume action to change all scheduled jobs for
+  that date.
+
+The dashboard refreshes every 30 seconds and preserves unsaved edits.
+**Run now** and **Stop** require the built-in scheduler. With
+`--no-schedule`, use an external scheduler to invoke `cronrun run`.
+
+Set `CRONRUN_TOKEN` to require a bearer token. The dashboard prompts for it
+and stores it in the browser.
 
 ## Docker
 
