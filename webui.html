@@ -159,9 +159,9 @@ async function refresh() {
     document.getElementById("meta").innerHTML =
       `country <b>${esc(o.country ?? "?")}</b> · tz <b>${esc(o.tz)}</b> · now <b>${o.now.slice(11, 19)}</b>` +
       (o.scheduling ? "" : " · <b>not scheduling</b>");
-    renderJobs(o.jobs);
+    renderJobs(o.jobs || []);
     renderSecrets();
-    document.getElementById("runs").innerHTML = o.runs.map(r =>
+    document.getElementById("runs").innerHTML = (o.runs || []).map(r =>
       `<li><b>${esc(r.job)}</b> ${esc((r.ts || r.start).replace("T", " ").slice(0, 19))}
         ${r.trigger && r.trigger !== "schedule" ? `<span>[${esc(r.trigger)}${r.attempt ? " #" + r.attempt : ""}]</span>` : ""}
         <span class="st badge ${r.status}">${esc(r.status)}</span></li>`).join("") || "<li>none yet</li>";

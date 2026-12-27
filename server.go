@@ -238,15 +238,17 @@ func getOverview() (map[string]any, error) {
 	}
 	state := loadState()
 	runs, _ := LoadRuns()
+	if runs == nil {
+		runs = []RunEntry{}
+	}
 	lastStatus := map[string]string{}
 	for i := len(runs) - 1; i >= 0; i-- {
 		if _, ok := lastStatus[runs[i].Job]; !ok && runs[i].Status != "running" {
 			lastStatus[runs[i].Job] = runs[i].Status
 		}
 	}
-	var out []map[string]any
-	for i := range jobs {
-		j := &jobs[i]
+	out := []map[string]any{}
+	for i := range jobs {		j := &jobs[i]
 		next := ""
 		if t := NextRun(j, n); t != nil {
 			next = t.Format(time.RFC3339)
