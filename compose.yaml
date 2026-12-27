@@ -7,8 +7,11 @@ services:
     environment:
       CRONRUN_COUNTRY: ${CRONRUN_COUNTRY:-}
       CRONRUN_TZ: ${CRONRUN_TZ:-}
+      CRONRUN_TOKEN: ${CRONRUN_TOKEN:-}
     volumes:
       - cronrun-data:/data
+      # needed for docker jobs (jobs that run in their own containers):
+      # - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
 
 volumes:

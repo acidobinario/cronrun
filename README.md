@@ -1,83 +1,50 @@
 <h1 align="center">cronrun</h1>
 
-<p align="center"><strong>cron that knows your country — local timezone, skips public holidays, ±jitter, on/off without restarts.</strong></p>
+<p align="center"><strong>cron that knows your country — local timezone, skips public holidays, ±jitter, retries, docker jobs, web UI.</strong></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-red.svg"></a>
-  <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-blue.svg">
+  <img alt="Go 1.23+" src="https://img.shields.io/badge/go-1.23%2B-00ADD8.svg">
   <img alt="Dependencies: none" src="https://img.shields.io/badge/dependencies-none-success.svg">
   <img alt="Platform: linux" src="https://img.shields.io/badge/platform-linux-lightgrey.svg">
   <a href="https://date.nager.at"><img alt="Holiday data: nager.date" src="https://img.shields.io/badge/holidays-%7E110%20countries-blueviolet.svg"></a>
+  <a href="https://github.com/acidobinario/cronrun/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/acidobinario/cronrun/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-A tiny cron-like job runner: times in **your local timezone** (DST handled),
-**skips public holidays for your country**, adds **random jitter** per run, and
-lets you turn individual jobs **on/off** without restarting anything. Born in
-Chile (feriados, `America/Santiago`); works in any of the ~110 countries
-[nager.date](https://date.nager.at) covers.
-
-```bash
-cronrun add morning --at 09:00 -- /path/to/job.sh arg
-cronrun add evening --at 18:00 -- /path/to/other.sh
-cronrun off morning        # suspend one job, takes effect within ~30s
-cronrun on morning
-cronrun next               # when each job will actually run
-```
-
-What that looks like:
+A single Go binary that runs commands on a schedule: times in **your local
+timezone** (DST handled), **skips public holidays for your country**, adds
+**random jitter** per run, retries failures, tracks exit codes, and gives you
+a **calendar web UI** where you can pause days by hand. Born in Chile
+(feriados, `America/Santiago`); works in any of the ~110 countries
+[nager.date](https://date.nager.at) covers. Zero external dependencies — Go
+stdlib only.
 
 ```
 $ cronrun list
-morning         on   09:00 ±120s mon-fri nohol   report.sh --daily   last: 2026-12-28
-evening         on   18:00 ±120s mon-fri nohol   closeout.sh         last: 2026-12-28
+morning          on   09:00 ±120s mon-fri nohol      report.sh --daily        last: 2026-12-28
+evening          on   18:00 ±120s mon-fri nohol      closeout.sh              [retries=2] last: 2026-12-28
 
 $ cronrun next
-morning         2026-12-29T09:01:37-03:00
-evening         2026-12-29T17:58:44-03:00
+morning          2026-12-29T09:01:37-03:00
+evening          2026-12-29T17:58:44-03:00
 ```
-
-No dependencies. One Python file. State in `~/.cronrun/`.
 
 ## Requirements
 
-- Python **3.9+** (stdlib only, incl. `zoneinfo`)
-- Internet once every ~30 days to refresh your country's holiday list (cached
-  in `~/.cronrun/holidays.json`; with no cache and no network, holidays are
-  unknown and jobs may run on them — you'll see a warning)
-
-## Configuration
-
-On first use, cronrun detects your **timezone** from the system and your
-**country** from your locale (or one geolocation call to ip-api.com when the
-locale doesn't say), then saves both to `~/.cronrun/config.json`. Detection is
-best effort — e.g. an `en_US` locale on a machine in Chile — so check it once
-and override if needed:
-
-```bash
-cronrun config                                        # show country and tz
-cronrun config --country CL --tz America/Santiago     # override
-```
-
-The daemon re-reads `config.json` every ~30 seconds, so changes apply without
-a restart. Holiday data covers ~110 countries via
-[nager.date](https://date.nager.at); if yours isn't covered, holidays are
-unknown (warning shown) and jobs run every scheduled day.
+- Go **1.23+** to build (or use Docker, see below)
+- Internet once every ~30 days to refresh your country's holiday list (cached;
+  offline with no cache → holidays unknown, jobs run every day, warning shown)
 
 ## Install
 
 ```bash
 git clone https://github.com/acidobinario/cronrun ~/dev/cronrun
-mkdir -p ~/.local/bin
-ln -s ~/dev/cronrun/cronrun ~/.local/bin/cronrun   # if ~/.local/bin is in PATH
+cd ~/dev/cronrun && go build .
+mkdir -p ~/.local/bin && ln -s ~/dev/cronrun/cronrun ~/.local/bin/cronrun
 ```
 
-Then keep the daemon running. Any of:
-
-```bash
-nohup cronrun run >> ~/.cronrun/daemon.log 2>&1 &
-```
-
-or a systemd **user** service at `~/.config/systemd/user/cronrun.service`:
+Keep the daemon running (`cronrun run`) via nohup, tmux, or a systemd user
+service at `~/.config/systemd/user/cronrun.service`:
 
 ```ini
 [Unit]
@@ -92,47 +59,64 @@ WantedBy=default.target
 ```
 
 ```bash
-systemctl --user daemon-reload
-systemctl --user enable --now cronrun
-loginctl enable-linger "$USER"   # keep it running when you log out
+systemctl --user daemon-reload && systemctl --user enable --now cronrun
+loginctl enable-linger "$USER"
 ```
 
 ## Commands
 
 | command | what it does |
 |---|---|
-| `cronrun add NAME --at 09:00 [options] -- CMD ARGS...` | add a job |
-| `cronrun list` | list jobs, schedules and last run |
-| `cronrun next` | exact next run time of each job (jitter included) |
-| `cronrun on NAME` / `cronrun off NAME` | enable / suspend a job |
-| `cronrun skip DATE` / `cronrun unskip DATE` | mark / unmark a day no job runs (all jobs) |
+| `cronrun add NAME --at 09:00 [options] -- CMD ARGS...` | add a job (name first, options after) |
+| `cronrun list` / `cronrun next` | jobs + schedules / exact next run times |
+| `cronrun on NAME` / `off NAME` | enable / suspend a job |
+| `cronrun skip DATE` / `unskip DATE` | pause / resume all jobs on a day |
 | `cronrun rm NAME` | remove a job |
-| `cronrun holidays [YEAR]` | show known public holidays for your country |
-| `cronrun config [--country CC] [--tz ZONE]` | show or override country and timezone |
-| `cronrun run [--once]` | daemon loop (`--once`: single check, for testing) |
+| `cronrun runnow NAME` | trigger a job now (recorded as a manual run, blocks until done) |
+| `cronrun kill NAME` | terminate a running job |
+| `cronrun logs NAME [-n N]` | tail the latest run's log |
+| `cronrun holidays [YEAR]` | known public holidays for your country |
+| `cronrun config [--country CC] [--tz ZONE] [--webhook URL\|none]` | show / set country, timezone, failure webhook |
+| `cronrun run [--once]` | scheduler daemon |
+| `cronrun serve [--host H] [--port P] [--no-schedule]` | web UI (+ scheduler unless `--no-schedule`) |
 
 ### `add` options
 
 | option | default | meaning |
 |---|---|---|
-| `--at` | (required) | `HH:MM` 24h, **Chile time** |
-| `--jitter` | `120` | random ± seconds per run (120 = ±2 min) |
+| `--at` | (required) | `HH:MM` 24h, local time |
+| `--jitter` | `120` | random ± seconds per run, fixed per day |
 | `--days` | `mon-fri` | `mon-fri`, `mon,wed,fri`, `all`, ... |
-| `--no-skip-holidays` | off | run even on feriados |
+| `--timeout` | `3600` | kill the job (whole process group) after N seconds |
+| `--retries` | `0` | retry failed runs with exponential backoff (2m→30m cap) |
+| `--env K=V` | — | environment variables (repeatable) |
+| `--cwd DIR` | home | working directory |
+| `--webhook URL` | global | per-job failure webhook (`none` disables) |
+| `--catch-up` | off | run once on daemon start if today's slot was missed |
+| `--no-skip-holidays` | off | run on holidays too |
+| `--docker-image IMG` | — | run the job in a docker container instead of the host |
+| `--docker-volume HOST:CT` | — | container mounts (repeatable) |
+| `--docker-net` / `--docker-workdir` / `--docker-env K=V` | — | docker run options |
 
-The command goes after `--` (options first):
+## Configuration
+
+First run detects your **timezone** (system) and **country** (locale, or one
+geolocation call to ip-api.com), saved to `~/.cronrun/config.json`. Detection
+is best effort — check and override:
 
 ```bash
-cronrun add backup --at 23:30 --jitter 600 --days all -- /home/me/bin/backup.sh
+cronrun config                                        # show country, tz, webhook
+cronrun config --country CL --tz America/Santiago     # override
+cronrun config --webhook https://hooks.example/x      # global failure webhook
 ```
 
-## Configuring what a job runs
+Environment overrides (handy in containers): `CRONRUN_DIR`, `CRONRUN_COUNTRY`,
+`CRONRUN_TZ`, `CRONRUN_TOKEN`. The daemon re-reads config and jobs every ~30s —
+changes apply without restarts.
 
-Two ways:
+## Jobs as data
 
-1. `cronrun rm NAME` and `cronrun add ...` again with the new command.
-2. Edit `~/.cronrun/jobs.json` directly — the daemon re-reads it every ~30
-   seconds, so changes (including manual edits) apply without a restart:
+Edit `~/.cronrun/jobs.json` directly if you prefer; the daemon picks it up:
 
 ```json
 {
@@ -144,90 +128,102 @@ Two ways:
       "days": "mon-fri",
       "skip_holidays": true,
       "enabled": true,
-      "command": ["/home/me/bin/report.sh", "--daily"]
+      "timeout": 3600,
+      "retries": 2,
+      "env": {"TZ": "America/Santiago"},
+      "command": ["/home/me/bin/report.sh", "--daily"],
+      "webhook": null,
+      "catch_up": false
+    },
+    {
+      "name": "nightly-build",
+      "at": "23:30",
+      "docker": {
+        "image": "golang:1.25",
+        "volumes": ["/home/me/proj:/src"],
+        "workdir": "/src",
+        "env": {"GOFLAGS": "-mod=readonly"}
+      },
+      "command": ["go", "test", "./..."]
     }
   ]
 }
 ```
 
+## Secrets
+
+`~/.cronrun/secrets.json` (mode 0600) holds values referenced in commands and
+env as `${SECRET.NAME}`:
+
+```bash
+cronrun serve            # then use the Secrets panel, or edit the file
+```
+
+Referencing a secret that doesn't exist fails the job with a clear error; the
+web UI never returns secret values, only names.
+
 ## How scheduling works
 
-- Everything is computed in the timezone from `config.json`; DST transitions
-  are handled by `zoneinfo`, no config needed.
-- Each day, every job gets a **fixed random offset** of ±`--jitter` seconds
-  (seeded by job name + date, so it never changes for that day and survives
-  restarts — no double-draw, no drift).
-- A job runs when the daemon's clock (checked every ~30s) passes that exact
-  moment. If the daemon was down, a missed job still fires if it is less than
-  **15 minutes** late; later than that it is skipped until the next day.
-- Each job runs at most once per day (recorded in `~/.cronrun/state.json`,
-  history in `runs.json`).
-- `cronrun skip YYYY-MM-DD` (or a calendar click in the web UI) blocks every
-  job for that day — vacation, sick day, whatever.
-- Public holidays come from the free [nager.date](https://date.nager.at) API
-  (`/PublicHolidays/{year}/{country}`), cached per country+year and refreshed
-  every 30 days — holiday lists do change during the year.
-- Jobs run detached: output goes to `~/.cronrun/logs/<name>.log`; the daemon
-  never waits for them.
+- One **daemon, enforced**: `flock` on `~/.cronrun/daemon.lock` — a second
+  daemon refuses to start, so jobs can't double-fire.
+- Each day every job gets a **fixed random offset** of ±`--jitter` seconds,
+  seeded by job name + date (stable across restarts).
+- A missed job fires if it is less than **15 minutes** late; `catch_up: true`
+  jobs instead run once at daemon start.
+- Runs are tracked end-to-end in `runs.json`: `running → ok | fail | timeout`,
+  with exit code, duration, trigger and attempt number. Failed runs retry
+  (`--retries`) with exponential backoff; final failures hit the webhook.
+- Logs live in `~/.cronrun/logs/<job>/<timestamp>.log` (last 100 kept per job).
+- Holidays come from the free [nager.date](https://date.nager.at) API, cached
+  per country+year, refreshed every 30 days.
+- SIGTERM stops the daemon gracefully (children get SIGTERM too).
 
-## Files
-
-```
-~/.cronrun/
-  config.json     country + timezone (yours to edit)
-  jobs.json       job definitions (yours to edit)
-  skip.json       manual no-run dates (yours to edit)
-  state.json      last-run day per job (managed by the daemon)
-  runs.json       recent run history (managed by the daemon)
-  holidays.json   holiday cache per country+year
-  logs/<name>.log per-job output
-```
-
-## Web UI (optional)
-
-`webui.py` serves a small calendar + job editor over the same JSON state:
+## Web UI
 
 ```bash
-python3 webui.py                 # http://127.0.0.1:8080, schedules jobs itself
-python3 webui.py --no-schedule   # UI only: cronrun run / systemd keeps firing the jobs
+cronrun serve                   # http://127.0.0.1:8080 — UI + scheduler
+cronrun serve --no-schedule     # UI only; `cronrun run` keeps firing the jobs
 ```
 
-The calendar shows public holidays, manually paused days and the days jobs
-ran; **click a day to pause/resume all jobs that day** (same as `cronrun skip
-YYYY-MM-DD`). Jobs can be added, edited, toggled and deleted from the table,
-with next-run shown live.
+Calendar with holidays, manually paused days and per-run status dots (click a
+day to pause/resume everything that day), a job editor (at/jitter/days/
+timeout/retries/env/docker/webhook), run-now and kill buttons, secrets panel
+and recent-run history. Set `CRONRUN_TOKEN` to require a bearer token (the UI
+prompts for it once).
 
-Or as a Docker service (own job store in a volume, schedules inside the
-container — job commands must exist in the container):
+## Docker
 
 ```bash
-printf 'CRONRUN_COUNTRY=CL\nCRONRUN_TZ=America/Santiago\nCRONRUN_PORT=8080\n' > .env
-docker compose up -d --build    # UI on http://127.0.0.1:$CRONRUN_PORT
+printf 'CRONRUN_COUNTRY=CL\nCRONRUN_TZ=America/Santiago\nCRONRUN_PORT=8080\nCRONRUN_TOKEN=change-me\n' > .env
+docker compose up -d --build    # distroless image, ~10 MB, UI on 127.0.0.1:$CRONRUN_PORT
 ```
 
-Warning: the UI has no authentication and can create jobs that run arbitrary
-commands — keep it on localhost (compose binds `127.0.0.1` by default).
+The container schedules its own jobs in a `/data` volume — job commands must
+exist inside the container. To run **docker jobs** (each job in its own
+container), uncomment the `docker.sock` mount in `compose.yaml`.
 
 ## Tests
 
 ```bash
-python3 tests/test_cronrun.py
+go test ./...
 ```
 
-Plain asserts, no framework: day/time parsing, jitter bounds and determinism,
-tick decisions (feriado, weekend, double-run, grace window), holiday caching
-and offline fallback, and the add/on/off/rm CLI flow.
+Stdlib tests only: parsing, jitter determinism, tick decisions (holiday, skip
+day, weekend, double-run, grace window), retries + webhook, timeout kill,
+holiday cache (offline + country scoping), secrets handling and permissions,
+and the HTTP API including auth.
 
 ## Limitations
 
-- Run **one** daemon only: there is no lock file, two instances could
-  double-fire a job.
-- Holiday coverage depends on nager.date (~110 countries); elsewhere holidays
-  are unknown and jobs run every scheduled day.
-- No catch-up beyond the 15-minute grace window (by design: a 9am report
-  shouldn't go out at 11pm after a reboot).
-- Commands are not run in a shell: no pipes, `&&` or env expansion. Wrap those
-  in a script.
+- Linux only (uses `flock` and process groups).
+- Holiday coverage depends on nager.date (~110 countries).
+- No catch-up beyond the grace window unless `catch_up` is set (by design: a
+  9am report shouldn't go out at 11pm after a reboot).
+- Commands run without a shell: no pipes, `&&` or `$VARS` — wrap those in a
+  script. Secret substitution (`${SECRET.NAME}`) is the only expansion.
+- The web UI can create jobs that run arbitrary commands; keep it on
+  localhost (compose binds `127.0.0.1`) and set `CRONRUN_TOKEN` if anything
+  else can reach it.
 
 ## License
 

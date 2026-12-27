@@ -1,8 +1,13 @@
-FROM python:3.12-slim
-RUN pip install --no-cache-dir tzdata
-WORKDIR /app
-COPY cronrun webui.py webui.html ./
+FROM golang:1-alpine AS build
+WORKDIR /src
+COPY go.mod *.go webui.html ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /cronrun .
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=build /cronrun /cronrun
 ENV CRONRUN_DIR=/data
-EXPOSE 8080
 VOLUME /data
-CMD ["python3", "webui.py", "--host", "0.0.0.0", "--port", "8080"]
+EXPOSE 8080
+ENTRYPOINT ["/cronrun"]
+CMD ["serve", "--host", "0.0.0.0"]
