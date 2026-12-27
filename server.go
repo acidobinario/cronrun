@@ -283,10 +283,14 @@ func getCalendar(year, month int) map[string]any {
 	ran := map[string]map[string]bool{}
 	runs, _ := LoadRuns()
 	for _, r := range runs {
-		iso := r.Start[:10]
-		if r.Ts != "" {
-			iso = r.Ts[:10]
+		iso := r.Ts
+		if iso == "" {
+			iso = r.Start
 		}
+		if len(iso) < 10 {
+			continue
+		}
+		iso = iso[:10]
 		if ran[iso] == nil {
 			ran[iso] = map[string]bool{}
 		}
