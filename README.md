@@ -11,6 +11,10 @@
   <a href="https://github.com/acidobinario/cronrun/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/acidobinario/cronrun/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="cronrun web UI — calendar with per-job projections, holiday and pause markers" width="720">
+</p>
+
 A single Go binary that runs commands on a schedule: times in **your local
 timezone** (DST handled), **skips public holidays for your country**, adds
 **random jitter** per run, retries failures, tracks exit codes, and gives you
