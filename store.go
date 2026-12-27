@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -231,6 +232,18 @@ func (j *Job) TimeoutSecs() int {
 		return j.Timeout
 	}
 	return 3600
+}
+
+// Stable per-job visuals for the calendar, derived from the name.
+var (
+	jobPalette = []string{"#4da3ff", "#3ecf8e", "#f0a13c", "#ff6b6b", "#b07cff",
+		"#2dd4bf", "#f472b6", "#a3e635", "#fb923c", "#60a5fa"}
+	jobEmoji = []string{"⏰", "🌙", "🚀", "☕", "📦", "🔧", "📧", "🧪", "🗄️", "⚡"}
+)
+
+func jobVisual(name string) (color, emoji string) {
+	r := rand.New(rand.NewPCG(fnvMix(name, "color"), fnvMix(name, "emoji")))
+	return jobPalette[r.IntN(len(jobPalette))], jobEmoji[r.IntN(len(jobEmoji))]
 }
 
 type jobsFile struct {

@@ -289,11 +289,20 @@ func getOverview() (map[string]any, error) {
 	}, nil
 }
 
+type runMark struct {
+	Job    string `json:"job"`
+	Status string `json:"status"`
+}
+
 func getCalendar(year, month int) map[string]any {
 	HolidayDates(year)
 	names := HolidayNames(year)
 	skips := LoadSkips()
-	ran := map[string]map[string]bool{}
+	jobs, _ := LoadJobs()
+	now := Now().In(C().TZ)
+	today := now.Format("2006-01-02")
+
+	ran := map[string][]runMark{}
 	runs, _ := LoadRuns()
 	for _, r := range runs {
 		iso := r.Ts
@@ -304,28 +313,61 @@ func getCalendar(year, month int) map[string]any {
 			continue
 		}
 		iso = iso[:10]
-		if ran[iso] == nil {
-			ran[iso] = map[string]bool{}
-		}
-		ran[iso][r.Job] = true
+		ran[iso] = append(ran[iso], runMark{Job: r.Job, Status: r.Status})
 	}
+
+	hol := HolidayDates(year)
+	meta := []map[string]any{}
+	for i := range jobs {
+		color, emoji := jobVisual(jobs[i].Name)
+		meta = append(meta, map[string]any{
+			"name": jobs[i].Name, "color": color, "emoji": emoji, "enabled": jobs[i].IsEnabled(),
+		})
+	}
+
 	day := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, C().TZ)
 	firstWeekday := (int(day.Weekday()) + 6) % 7
 	var days []map[string]any
 	for day.Month() == time.Month(month) {
 		iso := day.Format("2006-01-02")
-		jobs := []string{}
-		for j := range ran[iso] {
-			jobs = append(jobs, j)
+		var projected []string
+		if iso >= today {
+			for i := range jobs {
+				j := &jobs[i]
+				if !j.IsEnabled() || !dayOk(j, day, hol, skips) {
+					continue
+				}
+				if iso == today {
+					t := RunAt(j, day)
+					alreadyRan := false
+					for _, rm := range ran[iso] {
+						if rm.Job == j.Name {
+							alreadyRan = true
+						}
+					}
+					if alreadyRan || (!t.After(now) && now.After(t.Add(grace))) {
+						continue // already ran today, or the slot was missed
+					}
+				}
+				projected = append(projected, j.Name)
+			}
 		}
-		sortStrings(jobs)
+		marks := ran[iso]
+		if marks == nil {
+			marks = []runMark{}
+		}
+		if projected == nil {
+			projected = []string{}
+		}
 		days = append(days, map[string]any{
 			"date": iso, "weekday": (int(day.Weekday()) + 6) % 7,
-			"holiday": names[iso], "skip": skips[iso], "runs": jobs,
+			"holiday": names[iso], "skip": skips[iso], "runs": marks, "projected": projected,
 		})
 		day = day.AddDate(0, 0, 1)
 	}
-	return map[string]any{"year": year, "month": month, "days": days, "first_weekday": firstWeekday}
+	return map[string]any{
+		"year": year, "month": month, "days": days, "first_weekday": firstWeekday, "jobs": meta,
+	}
 }
 
 func apiAddJob(body map[string]any) *apiError {

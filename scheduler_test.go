@@ -27,12 +27,50 @@ func TestCalendarLegacyRuns(t *testing.T) {
 	out := getCalendar(2026, 12)
 	marked := map[string][]string{}
 	for _, d := range out["days"].([]map[string]any) {
-		if runs := d["runs"].([]string); len(runs) > 0 {
-			marked[d["date"].(string)] = runs
+		for _, r := range d["runs"].([]runMark) {
+			marked[d["date"].(string)] = append(marked[d["date"].(string)], r.Job)
 		}
 	}
 	if len(marked["2026-12-24"]) != 1 || len(marked["2026-12-28"]) != 1 {
 		t.Fatalf("legacy runs not marked: %v", marked)
+	}
+}
+
+func TestCalendarProjection(t *testing.T) {
+	testEnv(t)
+	j1 := mkJob("j1", "09:00", nil) // mon-fri, skips holidays
+	off := false
+	j2 := mkJob("j2", "09:00", func(j *Job) { j.Enabled = &off })
+	j3 := mkJob("j3", "10:00", func(j *Job) { j.SkipHolidays = boolPtr(false) })
+	saveJob(t, []Job{j1, j2, j3})
+	SaveSkips([]string{"2026-12-28"})
+	setNow(t, 2026, 12, 27, 10, 0, 0) // Sunday Dec 27: today
+	out := getCalendar(2026, 12)
+	proj := map[string][]string{}
+	for _, d := range out["days"].([]map[string]any) {
+		proj[d["date"].(string)] = d["projected"].([]string)
+	}
+	for _, past := range []string{"2026-12-24", "2026-12-25", "2026-12-27"} {
+		if len(proj[past]) != 0 {
+			t.Fatalf("past day %s has projection: %v", past, proj[past])
+		}
+	}
+	if fmt.Sprint(proj["2026-12-29"]) != "[j1 j3]" {
+		t.Fatalf("future workday projection: %v", proj["2026-12-29"])
+	}
+	if fmt.Sprint(proj["2026-12-31"]) != "[j1 j3]" {
+		t.Fatalf("future workday projection: %v", proj["2026-12-31"])
+	}
+	if len(proj["2026-12-28"]) != 0 {
+		t.Fatalf("manually skipped day projection: %v", proj["2026-12-28"])
+	}
+	meta := out["jobs"].([]map[string]any)
+	if len(meta) != 3 || meta[0]["color"] == "" || meta[0]["emoji"] == "" {
+		t.Fatalf("job meta missing: %v", meta)
+	}
+	c1, e1 := jobVisual("j1")
+	if c2, e2 := jobVisual("j1"); c1 != c2 || e1 != e2 {
+		t.Fatal("job visuals must be stable")
 	}
 }
 

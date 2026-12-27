@@ -26,7 +26,7 @@
   .calhead button:hover { border-color:var(--accent); }
   .grid { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; }
   .grid .wd { text-align:center; color:var(--dim); font-size:11px; padding:2px 0; }
-  .day { min-height:64px; border:1px solid var(--line); border-radius:8px; padding:5px 6px;
+  .day { min-height:74px; border:1px solid var(--line); border-radius:8px; padding:5px 6px;
     cursor:pointer; position:relative; overflow:hidden; }
   .day:hover { border-color:var(--accent); }
   .day .n { font-size:13px; font-weight:600; }
@@ -37,7 +37,12 @@
   .day .skip-tag { color:var(--skip); font-size:10px; font-weight:700; }
   .day.skipped { border-color:var(--skip); background:rgba(240,161,60,.08); }
   .day.today { outline:2px solid var(--accent); }
-  .day .legend-runs { position:absolute; bottom:5px; left:6px; }
+  .day .legend-runs { position:absolute; bottom:4px; left:5px; right:4px; display:flex;
+    flex-wrap:wrap; gap:2px; }
+  .jchip { font-size:11px; line-height:1; padding:2px 3px; border-radius:5px;
+    border:1.5px solid; background:transparent; }
+  .jchip.ran { }
+  .jchip.proj { opacity:.5; border-style:dashed; }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--run); display:inline-block; margin-right:3px; }
   .dot.bad { background:var(--fail); }
   .legend { display:flex; gap:14px; margin-top:10px; color:var(--dim); font-size:11px; flex-wrap:wrap; }
@@ -109,7 +114,9 @@
       <span><i style="background:var(--run);border-radius:50%"></i>ran ok</span>
       <span><i style="background:var(--fail);border-radius:50%"></i>failed</span>
       <span><i style="outline:2px solid var(--accent)"></i>today</span>
+      <span><i style="border:1.5px dashed var(--dim)"></i>projected</span>
     </div>
+    <div class="legend" id="joblegend"></div>
     <div class="err" id="calerr"></div>
   </section>
   <section>
@@ -136,6 +143,16 @@
 <script>
 let view = new Date(); view.setDate(1);
 let today = "";
+let calJobs = [];
+
+function chip(name, mode, status) {
+  const m = calJobs.find(x => x.name === name);
+  if (!m) return "";
+  const title = `${name}${mode === "ran" ? ` (${status || "ran"})` : " (projected)"}`;
+  const bg = mode === "ran" ? `background:${m.color}26;` : "";
+  const border = status === "fail" || status === "timeout" ? "border-color:var(--fail);" : `border-color:${m.color};`;
+  return `<span class="jchip ${mode}" style="${bg}${border}" title="${esc(title)}">${m.emoji}</span>`;
+}
 
 const tok = () => localStorage.getItem("cronrun_token") || "";
 async function api(method, path, body) {
@@ -296,7 +313,6 @@ async function delSecret(name) {
   catch (e) { document.getElementById("secerr").textContent = e.message; }
 }
 
-let runStatus = {};
 async function drawCal() {
   const y = view.getFullYear(), m = view.getMonth() + 1;
   document.getElementById("monthlabel").textContent =
@@ -305,6 +321,12 @@ async function drawCal() {
   try { data = await api("GET", `/api/calendar?year=${y}&month=${m}`); }
   catch (e) { document.getElementById("calerr").textContent = e.message; return; }
   document.getElementById("calerr").textContent = "";
+  calJobs = data.jobs || [];
+  document.getElementById("joblegend").innerHTML = calJobs.map(j =>
+    `<span class="lg" style="${j.enabled ? "" : "opacity:.45"}">
+      <i style="background:${j.color}26;border:1.5px solid ${j.color}">${j.emoji}</i>
+      ${esc(j.name)}${j.enabled ? "" : " (off)"}</span>`).join("")
+    || '<span style="color:var(--dim)">no jobs</span>';
   const wds = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   let html = wds.map(w => `<div class="wd">${w}</div>`).join("");
   for (let i = 0; i < data.first_weekday; i++) html += "<div></div>";
@@ -314,12 +336,17 @@ async function drawCal() {
     if (d.holiday) cls.push("holiday");
     if (d.skip) cls.push("skipped");
     if (d.date === today) cls.push("today");
-    const dots = d.runs.map(r => `<span class="dot ${runStatus[r] === "fail" || runStatus[r] === "timeout" ? "bad" : ""}"></span>`).join("");
+    const ranNames = {};
+    const chips = (d.runs || []).map(r => {
+      ranNames[r.job] = true;
+      return chip(r.job, "ran", r.status);
+    }).join("")
+      + (d.projected || []).filter(n => !ranNames[n]).map(n => chip(n, "proj")).join("");
     return `<div class="${cls.join(" ")}" onclick="toggleSkip('${d.date}')" title="${esc(d.holiday || "")}">
       <div class="n">${+d.date.slice(8)}</div>
       ${d.holiday ? `<div class="hol">${esc(d.holiday)}</div>` : ""}
       ${d.skip ? '<div class="skip-tag">paused</div>' : ""}
-      <div class="legend-runs">${dots}</div>
+      <div class="legend-runs">${chips}</div>
     </div>`;
   }).join("");
   document.getElementById("grid").innerHTML = html;
@@ -345,10 +372,7 @@ function esc(s) {
     c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
-refresh().then(() => api("GET", "/api/overview").then(o => {
-  o.runs.forEach(r => { runStatus[r.job] = r.status; });
-  drawCal();
-}));
+refresh(); drawCal();
 setInterval(refresh, 30000); setInterval(drawCal, 30000);
 </script>
 </body>
